@@ -55,7 +55,9 @@ export default {
     deployScript: '脚本部署',
     deployDocker: 'Docker',
     dockerEditCompose: '修改 docker-compose.yml 中的镜像版本',
-    dockerRecreate: '重新创建容器'
+    dockerRecreate: '重新创建容器',
+    dockerUpdateHint: 'Docker 部署请拉取 GHCR 镜像并重建容器',
+    dockerUpdateCommand: 'Docker 更新命令'
   },
 
   // Recharge / Subscription Page

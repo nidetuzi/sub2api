@@ -1,6 +1,10 @@
 #!/bin/sh
 set -e
 
+# Mark container runtimes so the admin updater uses GHCR image pulls
+# instead of replacing the binary inside the container filesystem.
+export SUB2API_CONTAINER=1
+
 # Fix data directory permissions when running as root.
 # Docker named volumes / host bind-mounts may be owned by root,
 # preventing the non-root sub2api user from writing files.

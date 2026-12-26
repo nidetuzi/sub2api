@@ -24,6 +24,8 @@
 
 SIWC 账号用于直接模型请求。图片生成/编辑使用标准 `/v1/images/generations`、`/v1/images/edits`，与 API Key 账号共用原生参数与响应路径；账号画图测试遵循同一规则。Live 与 Spark 影子账号功能不适用于此认证模式。
 
+SIWC 上游若返回 `subscription_sharing_usage_limit_exceeded`，即使 HTTP 状态是 400 且 `type` 为 `invalid_request_error`，也按该 SIWC 账号额度耗尽处理：当前请求尚未写给客户端时换到其他可用账号，并冷却整条 SIWC 账号。冷却时间优先使用 `resets_at`、`resets_in_seconds` 或 `Retry-After`；都没有时使用现有 429 兜底冷却。所有账号都失败后，客户端看到 429。普通 SIWC 400 和其他认证方式的请求不走这条规则。
+
 主要源码：
 
 - 协议与 token 校验：`backend/internal/pkg/openai/oauth.go`、`siwc.go`。

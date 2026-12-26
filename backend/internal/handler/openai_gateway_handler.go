@@ -2038,6 +2038,9 @@ func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, 
 		return
 	}
 	status, errType, errMsg := h.mapUpstreamError(failoverErr.StatusCode)
+	if failoverErr != nil && service.IsOpenAISubscriptionSharingUsageLimitError(failoverErr.ResponseBody) {
+		status, errType, errMsg = http.StatusTooManyRequests, "rate_limit_error", "Upstream rate limit exceeded, please retry later"
+	}
 	h.anthropicStreamingAwareError(c, status, errType, errMsg, streamStarted)
 }
 
@@ -4410,6 +4413,9 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 
 	// 使用默认的错误映射
 	status, errType, errMsg := h.mapUpstreamError(statusCode)
+	if service.IsOpenAISubscriptionSharingUsageLimitError(responseBody) {
+		status, errType, errMsg = http.StatusTooManyRequests, "rate_limit_error", "Upstream rate limit exceeded, please retry later"
+	}
 	h.handleStreamingAwareError(c, status, errType, errMsg, streamStarted)
 }
 
@@ -4879,6 +4885,13 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 				errorType = "authentication_error"
 				message = "upstream websocket authentication failed"
 				closeStatus = coderws.StatusPolicyViolation
+			default:
+				if service.IsOpenAISubscriptionSharingUsageLimitError(failoverErr.ResponseBody) {
+					intendedStatus = http.StatusTooManyRequests
+					errorType = "rate_limit_error"
+					message = "upstream rate limit exceeded, please retry later"
+					closeStatus = coderws.StatusTryAgainLater
+				}
 			}
 		}
 	}

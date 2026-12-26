@@ -13,6 +13,8 @@ export interface OpenAITokenInfo {
   expires_in?: number
   expires_at?: number
   scope?: string
+  auth_mode?: string
+  device_id?: string
   email?: string
   name?: string
   plan_type?: string
@@ -51,7 +53,8 @@ export function useOpenAIOAuth() {
   // Generate auth URL for OpenAI OAuth
   const generateAuthUrl = async (
     proxyId?: number | null,
-    redirectUri?: string
+    redirectUri?: string,
+    flow?: 'codex' | 'siwc'
   ): Promise<boolean> => {
     loading.value = true
     authUrl.value = ''
@@ -61,6 +64,9 @@ export function useOpenAIOAuth() {
 
     try {
       const payload: Record<string, unknown> = {}
+      if (flow) {
+        payload.flow = flow
+      }
       if (proxyId) {
         payload.proxy_id = proxyId
       }
@@ -97,7 +103,9 @@ export function useOpenAIOAuth() {
     state: string,
     proxyId?: number | null
   ): Promise<OpenAITokenInfo | null> => {
-    if (!code.trim() || !currentSessionId || !state.trim()) {
+    const callback = code.trim()
+    const siwcCallback = callback.includes('://') && callback.includes('client_id=')
+    if (!callback || !currentSessionId || (!state.trim() && !siwcCallback)) {
       error.value = 'Missing auth code, session ID, or state'
       return null
     }
@@ -108,7 +116,7 @@ export function useOpenAIOAuth() {
     try {
       const payload: { session_id: string; code: string; state: string; proxy_id?: number } = {
         session_id: currentSessionId,
-        code: code.trim(),
+        code: callback,
         state: state.trim()
       }
       if (proxyId) {
@@ -203,6 +211,11 @@ export function useOpenAIOAuth() {
     }
     if (tokenInfo.client_id) {
       creds.client_id = tokenInfo.client_id
+    }
+    if (tokenInfo.auth_mode === 'siwc') {
+      creds.auth_mode = tokenInfo.auth_mode
+      creds.scope = tokenInfo.scope
+      creds.device_id = tokenInfo.device_id
     }
 
     return creds

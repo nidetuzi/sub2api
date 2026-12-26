@@ -33,7 +33,7 @@ func (s *OpenAIGatewayService) buildOpenAIResponsesWSURL(account *Account) (stri
 	var targetURL string
 	switch account.Type {
 	case AccountTypeOAuth:
-		targetURL = chatgptCodexURL
+		targetURL = openAIOAuthResponsesURL(account)
 	case AccountTypeSetupToken:
 		if account.IsOpenAIOAuthLike() {
 			targetURL = chatgptCodexURL
@@ -122,7 +122,7 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 	// 实际请求因头差异落进不同的连接池兼容分桶。
 	applyOpenAICodexBetaFeatures(c, account, headers)
 	// OAuth 账号：将 apiKeyID 混入 session 标识符，防止跨用户会话碰撞。
-	if account != nil && account.UsesOpenAICodexProtocol() {
+	if account != nil && usesChatGPTCodexUpstream(account) {
 		apiKeyID := getAPIKeyIDFromContext(c)
 		if sessionResolution.SessionID != "" {
 			headers.Set("session_id", isolateOpenAIUpstreamSessionID(apiKeyID, codexAccountIdentitySource(c, account), sessionResolution.SessionID))
@@ -147,7 +147,7 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 	applyCodexAccountIdentityHeaders(headers, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c))
 	applyStagedCodexFingerprintHeaders(c, account, headers)
 
-	if account != nil && account.UsesOpenAICodexProtocol() {
+	if account != nil && usesChatGPTCodexUpstream(account) {
 		if err := resolveAndSetOpenAIChatGPTAccountHeaders(ctx, s.accountRepo, headers, account); err != nil {
 			return nil, sessionResolution, fmt.Errorf("resolve chatgpt account headers: %w", err)
 		}
@@ -176,8 +176,11 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 	}
 	// 终态收口：WS 握手与 HTTP 出站共用同一套身份语义，账号级自定义 UA 同样作为
 	// 管理员显式配置传入（上面写进 headers 的值只在强制统一被关闭时才参与配对）。
-	if account != nil && account.UsesOpenAICodexProtocol() {
+	if account != nil && usesChatGPTCodexUpstream(account) {
 		enforceCodexIdentityHeadersWithUA(headers, s.codexIdentityOverrideUA(account))
+	}
+	if account != nil && account.IsOpenAISIWC() {
+		ApplyOpenAISIWCHeaders(headers)
 	}
 
 	// 账号级请求头覆写（仅 openai api_key 账号启用时生效；OAuth 路径 no-op）。
@@ -186,6 +189,9 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 	// 上报身份分桶（见 normalizeOpenAIWSHandshakeCompatibility）。
 	account.ApplyHeaderOverrides(withHeaderOverrideConnectionScope(ctx), headers)
 	setOpenAICodexRoutingHint(headers, account, routingModel, routingServiceTier)
+	if account != nil && account.IsOpenAISIWC() {
+		ApplyOpenAISIWCHeaders(headers)
+	}
 	logOpenAIRoutingDiagnostics(
 		ctx,
 		account,
@@ -216,6 +222,12 @@ func (s *OpenAIGatewayService) buildOpenAIWSCreatePayload(reqBody map[string]any
 	// OAuth 默认保持 store=false，避免误依赖服务端历史。
 	if account != nil && account.UsesOpenAICodexProtocol() && !s.isOpenAIWSStoreRecoveryAllowed(account) {
 		payload["store"] = false
+	}
+	if account != nil && account.IsOpenAISIWC() {
+		normalized, err := normalizeOpenAISIWCWSPayload(payload, account)
+		if err == nil {
+			return normalized
+		}
 	}
 	return payload
 }

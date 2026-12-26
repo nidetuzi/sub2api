@@ -1366,6 +1366,11 @@ export default {
         // OpenAI specific
         openai: {
           title: 'OpenAI Account Authorization',
+          siwcAuth: 'Sign in with ChatGPT (SIWC)',
+          siwcCallbackLabel: 'Complete SIWC callback URL',
+          siwcDesc: 'Authorize direct access with your ChatGPT account. After signing in, paste the complete callback URL below, including code, state and client_id.',
+          siwcCallbackPlaceholder: 'http://127.0.0.1:1455/auth/callback?code=...&state=...&client_id=...',
+          siwcCallbackHint: 'Copy the entire address even if the callback page cannot load. SIWC requires the client_id from this URL.',
           followSteps: 'Follow these steps to complete OpenAI account authorization:',
           step1GenerateUrl: 'Click the button below to generate the authorization URL',
           generateAuthUrl: 'Generate Auth URL',

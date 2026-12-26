@@ -685,6 +685,9 @@ func (s *OpenAIQuotaService) buildCodexQuotaHeaders(ctx context.Context, account
 			return nil, "", fmt.Errorf("agent identity shadow credentials are unavailable")
 		}
 	}
+	if account.IsOpenAISIWC() {
+		headers["user-agent"] = siwcAgentUserAgent()
+	}
 	if !account.IsOpenAIAgentIdentity() {
 		return headers, "", nil
 	}

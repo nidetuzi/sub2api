@@ -1475,6 +1475,11 @@ export default {
         // OpenAI specific
         openai: {
           title: 'OpenAI 账户授权',
+          siwcAuth: 'Sign in with ChatGPT（SIWC）',
+          siwcCallbackLabel: '完整 SIWC 回调地址',
+          siwcDesc: '使用 ChatGPT 账号授权直接访问。登录完成后，请在下方粘贴完整回调地址，保留 code、state 和 client_id 参数。',
+          siwcCallbackPlaceholder: 'http://127.0.0.1:1455/auth/callback?code=...&state=...&client_id=...',
+          siwcCallbackHint: '即使回调页面无法打开，也请复制地址栏的完整地址。SIWC 必须使用其中的 client_id。',
           followSteps: '请按照以下步骤完成 OpenAI 账户的授权：',
           step1GenerateUrl: '点击下方按钮生成授权链接',
           generateAuthUrl: '生成授权链接',

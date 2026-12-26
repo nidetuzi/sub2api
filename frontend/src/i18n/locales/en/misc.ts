@@ -56,7 +56,9 @@ export default {
     deployScript: 'Script',
     deployDocker: 'Docker',
     dockerEditCompose: 'Edit the image tag in docker-compose.yml',
-    dockerRecreate: 'Recreate the container'
+    dockerRecreate: 'Recreate the container',
+    dockerUpdateHint: 'Docker deployments should pull the GHCR image and recreate the container',
+    dockerUpdateCommand: 'Docker update commands'
   },
 
   // Recharge / Subscription Page

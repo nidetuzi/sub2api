@@ -43,6 +43,9 @@ export const useAppStore = defineStore('app', () => {
   const hasUpdate = ref<boolean>(false)
   const buildType = ref<string>('source')
   const releaseInfo = ref<ReleaseInfo | null>(null)
+  const updateMethod = ref<string>('binary')
+  const dockerImage = ref<string>('')
+  const githubRepo = ref<string>('')
 
   // Auto-incrementing ID for toasts
   let toastIdCounter = 0
@@ -249,6 +252,9 @@ export const useAppStore = defineStore('app', () => {
         has_update: hasUpdate.value,
         build_type: buildType.value,
         release_info: releaseInfo.value || undefined,
+        update_method: updateMethod.value,
+        docker_image: dockerImage.value || undefined,
+        github_repo: githubRepo.value || undefined,
         cached: true
       }
     }
@@ -266,6 +272,9 @@ export const useAppStore = defineStore('app', () => {
       hasUpdate.value = data.has_update
       buildType.value = data.build_type || 'source'
       releaseInfo.value = data.release_info || null
+      updateMethod.value = data.update_method || 'binary'
+      dockerImage.value = data.docker_image || ''
+      githubRepo.value = data.github_repo || ''
       versionLoaded.value = true
       return data
     } catch (error) {
@@ -463,6 +472,9 @@ export const useAppStore = defineStore('app', () => {
     hasUpdate,
     buildType,
     releaseInfo,
+    updateMethod,
+    dockerImage,
+    githubRepo,
 
     // Computed
     hasActiveToasts,

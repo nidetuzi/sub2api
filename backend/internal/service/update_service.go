@@ -27,12 +27,12 @@ import (
 var (
 	ErrNoUpdateAvailable         = infraerrors.Conflict("ALREADY_UP_TO_DATE", "no update available; current version is latest")
 	ErrRollbackVersionNotAllowed = infraerrors.BadRequest("ROLLBACK_VERSION_NOT_ALLOWED", "version is not in the allowed rollback list")
+	ErrDockerImageUpdateRequired = infraerrors.Conflict("DOCKER_IMAGE_UPDATE_REQUIRED", "docker deployments must pull the GHCR image and recreate the container")
 )
 
 const (
 	updateCacheKey = "update_check_cache"
 	updateCacheTTL = 1200 // 20 minutes
-	githubRepo     = "Wei-Shaw/sub2api"
 
 	// Security: allowed download domains for updates
 	allowedDownloadHost = "github.com"
@@ -65,8 +65,12 @@ type GitHubReleaseClient interface {
 type UpdateService struct {
 	cache          UpdateCache
 	githubClient   GitHubReleaseClient
+	registryClient GHCRTagClient
 	currentVersion string
 	buildType      string // "source" for manual builds, "release" for CI builds
+	githubRepo     string
+	dockerImage    string
+	containerMode  bool
 
 	// Optional test seams; nil uses production sysutil implementations.
 	executablePathFn func() (string, error)
@@ -80,7 +84,22 @@ func NewUpdateService(cache UpdateCache, githubClient GitHubReleaseClient, versi
 		githubClient:   githubClient,
 		currentVersion: version,
 		buildType:      buildType,
+		githubRepo:     updateGitHubRepo(),
+		dockerImage:    updateDockerImage(),
+		containerMode:  runningInContainer(),
 	}
+}
+
+// ConfigureRuntime overrides update source and container detection.
+func (s *UpdateService) ConfigureRuntime(githubRepo, dockerImage string, containerMode bool, registry GHCRTagClient) {
+	if strings.TrimSpace(githubRepo) != "" {
+		s.githubRepo = strings.TrimSpace(githubRepo)
+	}
+	if strings.TrimSpace(dockerImage) != "" {
+		s.dockerImage = strings.TrimSpace(dockerImage)
+	}
+	s.containerMode = containerMode
+	s.registryClient = registry
 }
 
 // UpdateInfo contains update information
@@ -92,6 +111,9 @@ type UpdateInfo struct {
 	Cached         bool         `json:"cached"`
 	Warning        string       `json:"warning,omitempty"`
 	BuildType      string       `json:"build_type"` // "source" or "release"
+	UpdateMethod   string       `json:"update_method"`
+	DockerImage    string       `json:"docker_image,omitempty"`
+	GitHubRepo     string       `json:"github_repo,omitempty"`
 }
 
 // ReleaseInfo contains GitHub release details
@@ -140,35 +162,38 @@ func (s *UpdateService) CheckUpdate(ctx context.Context, force bool) (*UpdateInf
 	// Try cache first
 	if !force {
 		if cached, err := s.getFromCache(ctx); err == nil && cached != nil {
-			return cached, nil
+			return s.decorateUpdateInfo(cached), nil
 		}
 	}
 
-	// Fetch from GitHub
-	info, err := s.fetchLatestRelease(ctx)
+	info, err := s.fetchLatestUpdate(ctx)
 	if err != nil {
 		// Return cached on error
 		if cached, cacheErr := s.getFromCache(ctx); cacheErr == nil && cached != nil {
 			cached.Warning = "Using cached data: " + err.Error()
-			return cached, nil
+			return s.decorateUpdateInfo(cached), nil
 		}
-		return &UpdateInfo{
+		return s.decorateUpdateInfo(&UpdateInfo{
 			CurrentVersion: s.currentVersion,
 			LatestVersion:  s.currentVersion,
 			HasUpdate:      false,
 			Warning:        err.Error(),
 			BuildType:      s.buildType,
-		}, nil
+		}), nil
 	}
 
 	// Cache result
 	s.saveToCache(ctx, info)
-	return info, nil
+	return s.decorateUpdateInfo(info), nil
 }
 
 // PerformUpdate downloads and applies the update
 // Uses atomic file replacement pattern for safe in-place updates
 func (s *UpdateService) PerformUpdate(ctx context.Context) error {
+	if s.containerMode {
+		return ErrDockerImageUpdateRequired
+	}
+
 	info, err := s.CheckUpdate(ctx, true)
 	if err != nil {
 		return err
@@ -296,6 +321,10 @@ func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []
 
 // Rollback restores the previous version
 func (s *UpdateService) Rollback() error {
+	if s.containerMode {
+		return ErrDockerImageUpdateRequired
+	}
+
 	exePath, err := s.resolveExecutablePath()
 	if err != nil {
 		return fmt.Errorf("failed to get executable path: %w", err)
@@ -352,6 +381,10 @@ func (s *UpdateService) verifyBinary(ctx context.Context, path string) error {
 // strictly older than the current version (the current version itself is excluded),
 // newest first. Draft and prerelease entries are skipped.
 func (s *UpdateService) ListRollbackVersions(ctx context.Context) ([]RollbackVersion, error) {
+	if s.containerMode {
+		return s.listContainerRollbackVersions(ctx)
+	}
+
 	releases, err := s.fetchRollbackCandidates(ctx)
 	if err != nil {
 		return nil, err
@@ -372,6 +405,10 @@ func (s *UpdateService) ListRollbackVersions(ctx context.Context) ([]RollbackVer
 // The target must be one of the versions returned by ListRollbackVersions;
 // anything else (including the current version) is rejected.
 func (s *UpdateService) RollbackToVersion(ctx context.Context, version string) error {
+	if s.containerMode {
+		return ErrDockerImageUpdateRequired
+	}
+
 	target := strings.TrimPrefix(strings.TrimSpace(version), "v")
 	if target == "" {
 		return ErrRollbackVersionNotAllowed
@@ -408,7 +445,7 @@ func (s *UpdateService) RollbackToVersion(ctx context.Context, version string) e
 // fetchRollbackCandidates fetches recent releases and keeps the newest
 // maxRollbackVersions entries strictly older than the current version.
 func (s *UpdateService) fetchRollbackCandidates(ctx context.Context) ([]*GitHubRelease, error) {
-	releases, err := s.githubClient.FetchRecentReleases(ctx, githubRepo, rollbackFetchPageSize)
+	releases, err := s.githubClient.FetchRecentReleases(ctx, s.githubRepo, rollbackFetchPageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -444,8 +481,45 @@ func (s *UpdateService) fetchRollbackCandidates(ctx context.Context) ([]*GitHubR
 	return candidates, nil
 }
 
+func (s *UpdateService) fetchLatestUpdate(ctx context.Context) (*UpdateInfo, error) {
+	if s.containerMode {
+		return s.fetchLatestContainerUpdate(ctx)
+	}
+	return s.fetchLatestRelease(ctx)
+}
+
+func (s *UpdateService) fetchLatestContainerUpdate(ctx context.Context) (*UpdateInfo, error) {
+	if s.registryClient == nil {
+		return s.fetchLatestRelease(ctx)
+	}
+
+	tags, err := s.registryClient.ListVersionTags(ctx, s.dockerImage)
+	if err != nil {
+		info, releaseErr := s.fetchLatestRelease(ctx)
+		if releaseErr != nil {
+			return nil, err
+		}
+		info.Warning = "GHCR tag listing failed, using GitHub releases: " + err.Error()
+		return info, nil
+	}
+
+	latestVersion := latestSemverTag(tags)
+	if latestVersion == "" {
+		return s.fetchLatestRelease(ctx)
+	}
+
+	info := &UpdateInfo{
+		CurrentVersion: s.currentVersion,
+		LatestVersion:  latestVersion,
+		HasUpdate:      compareVersions(s.currentVersion, latestVersion) < 0,
+		ReleaseInfo:    s.releaseInfoForVersion(ctx, latestVersion),
+		BuildType:      s.buildType,
+	}
+	return info, nil
+}
+
 func (s *UpdateService) fetchLatestRelease(ctx context.Context) (*UpdateInfo, error) {
-	release, err := s.githubClient.FetchLatestRelease(ctx, githubRepo)
+	release, err := s.githubClient.FetchLatestRelease(ctx, s.githubRepo)
 	if err != nil {
 		return nil, err
 	}
@@ -710,14 +784,106 @@ func (s *UpdateService) getFromCache(ctx context.Context) (*UpdateInfo, error) {
 		return nil, fmt.Errorf("cache expired")
 	}
 
-	return &UpdateInfo{
+	return s.decorateUpdateInfo(&UpdateInfo{
 		CurrentVersion: s.currentVersion,
 		LatestVersion:  cached.Latest,
 		HasUpdate:      compareVersions(s.currentVersion, cached.Latest) < 0,
 		ReleaseInfo:    cached.ReleaseInfo,
 		Cached:         true,
 		BuildType:      s.buildType,
-	}, nil
+	}), nil
+}
+
+func (s *UpdateService) decorateUpdateInfo(info *UpdateInfo) *UpdateInfo {
+	if info == nil {
+		return nil
+	}
+	info.GitHubRepo = s.githubRepo
+	if s.containerMode {
+		info.UpdateMethod = UpdateMethodDocker
+		info.DockerImage = s.dockerImage
+		return info
+	}
+	info.UpdateMethod = UpdateMethodBinary
+	return info
+}
+
+func (s *UpdateService) listContainerRollbackVersions(ctx context.Context) ([]RollbackVersion, error) {
+	if s.registryClient == nil {
+		return nil, fmt.Errorf("GHCR client is not configured")
+	}
+	tags, err := s.registryClient.ListVersionTags(ctx, s.dockerImage)
+	if err != nil {
+		return nil, err
+	}
+
+	candidates := make([]string, 0, len(tags))
+	seen := make(map[string]bool, len(tags))
+	for _, tag := range tags {
+		if tag == "" || seen[tag] || compareVersions(tag, s.currentVersion) >= 0 {
+			continue
+		}
+		seen[tag] = true
+		candidates = append(candidates, tag)
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return compareVersions(candidates[i], candidates[j]) > 0
+	})
+	if len(candidates) > maxRollbackVersions {
+		candidates = candidates[:maxRollbackVersions]
+	}
+
+	versions := make([]RollbackVersion, 0, len(candidates))
+	for _, version := range candidates {
+		item := RollbackVersion{Version: version}
+		if info := s.releaseInfoForVersion(ctx, version); info != nil {
+			item.PublishedAt = info.PublishedAt
+			item.HTMLURL = info.HTMLURL
+		}
+		if item.HTMLURL == "" {
+			item.HTMLURL = "https://github.com/" + s.githubRepo + "/pkgs/container/sub2api"
+		}
+		versions = append(versions, item)
+	}
+	return versions, nil
+}
+
+func (s *UpdateService) releaseInfoForVersion(ctx context.Context, version string) *ReleaseInfo {
+	releases, err := s.githubClient.FetchRecentReleases(ctx, s.githubRepo, rollbackFetchPageSize)
+	if err != nil {
+		return &ReleaseInfo{
+			Name:    "v" + version,
+			HTMLURL: "https://github.com/" + s.githubRepo + "/releases/tag/v" + version,
+		}
+	}
+	for _, release := range releases {
+		if release == nil {
+			continue
+		}
+		if strings.TrimPrefix(release.TagName, "v") != version {
+			continue
+		}
+		return &ReleaseInfo{
+			Name:        release.Name,
+			Body:        release.Body,
+			PublishedAt: release.PublishedAt,
+			HTMLURL:     release.HTMLURL,
+		}
+	}
+	return &ReleaseInfo{
+		Name:    "v" + version,
+		HTMLURL: "https://github.com/" + s.githubRepo + "/pkgs/container/sub2api",
+	}
+}
+
+func latestSemverTag(tags []string) string {
+	latest := ""
+	for _, tag := range tags {
+		if latest == "" || compareVersions(latest, tag) < 0 {
+			latest = tag
+		}
+	}
+	return latest
 }
 
 func (s *UpdateService) saveToCache(ctx context.Context, info *UpdateInfo) {

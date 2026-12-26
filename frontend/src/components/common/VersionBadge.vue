@@ -32,7 +32,7 @@
           v-if="dropdownOpen"
           ref="dropdownRef"
           class="absolute left-0 z-50 mt-2 overflow-hidden whitespace-normal rounded-xl border border-gray-200 bg-white shadow-lg transition-all duration-200 dark:border-dark-700 dark:bg-dark-800"
-          :class="rollbackPanelOpen && isReleaseBuild ? 'w-80' : 'w-64'"
+          :class="(rollbackPanelOpen && isReleaseBuild) || (isDockerUpdate && hasUpdate) ? 'w-80' : 'w-64'"
         >
           <!-- Header with refresh button -->
           <div
@@ -289,6 +289,75 @@
                     {{ t('version.sourceModeHint') }}
                   </p>
                 </div>
+              </div>
+
+              <!-- Priority 4: Docker deployments update by pulling the GHCR image -->
+              <div v-else-if="hasUpdate && isReleaseBuild && isDockerUpdate" class="space-y-2">
+                <div
+                  class="flex items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 dark:border-amber-800/50 dark:bg-amber-900/20"
+                >
+                  <div
+                    class="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-amber-100 dark:bg-amber-900/50"
+                  >
+                    <Icon
+                      name="download"
+                      size="sm"
+                      :stroke-width="2"
+                      class="text-amber-600 dark:text-amber-400"
+                    />
+                  </div>
+                  <div class="min-w-0 flex-1">
+                    <p class="text-sm font-medium text-amber-700 dark:text-amber-300">
+                      {{ t('version.updateAvailable') }}
+                    </p>
+                    <p class="text-xs text-amber-600/70 dark:text-amber-400/70">
+                      v{{ latestVersion }}
+                    </p>
+                  </div>
+                </div>
+
+                <p class="px-0.5 text-[11px] leading-4 text-gray-500 dark:text-dark-400">
+                  {{ t('version.dockerUpdateHint') }}
+                </p>
+
+                <div
+                  class="overflow-hidden rounded-lg border border-gray-200 dark:border-dark-600"
+                >
+                  <div
+                    class="flex items-center justify-between border-b border-gray-200 bg-gray-100 px-2 py-1.5 dark:border-dark-600 dark:bg-dark-700"
+                  >
+                    <span class="text-[11px] font-medium text-gray-500 dark:text-dark-300">
+                      {{ t('version.dockerUpdateCommand') }}
+                    </span>
+                    <button
+                      @click="copyToClipboard(dockerUpdateCommand)"
+                      class="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-gray-400 transition-colors hover:bg-gray-200 hover:text-gray-600 dark:text-dark-400 dark:hover:bg-dark-600 dark:hover:text-dark-200"
+                    >
+                      <Icon
+                        :name="copied ? 'check' : 'copy'"
+                        size="xs"
+                        :stroke-width="2"
+                        :class="copied ? 'text-green-500' : ''"
+                      />
+                      {{ copied ? t('version.copied') : t('version.copyCommand') }}
+                    </button>
+                  </div>
+                  <code
+                    class="block select-all whitespace-pre-wrap break-all bg-gray-50 p-2.5 font-mono text-[10px] leading-relaxed text-gray-600 dark:bg-dark-900 dark:text-dark-300"
+                    >{{ dockerUpdateCommand }}</code
+                  >
+                </div>
+
+                <a
+                  v-if="releaseInfo?.html_url && releaseInfo.html_url !== '#'"
+                  :href="releaseInfo.html_url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="flex items-center justify-center gap-1 text-xs text-gray-500 transition-colors hover:text-gray-700 dark:text-dark-400 dark:hover:text-dark-200"
+                >
+                  {{ t('version.viewChangelog') }}
+                  <Icon name="externalLink" size="xs" :stroke-width="2" />
+                </a>
               </div>
 
               <!-- Priority 4: Update available for release build - show update button -->
@@ -584,6 +653,7 @@
                             </p>
 
                             <button
+                              v-if="!isDockerUpdate"
                               @click="handleRollback"
                               :disabled="rollingBack"
                               class="flex w-full items-center justify-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-amber-600 disabled:cursor-not-allowed disabled:opacity-50"
@@ -652,9 +722,9 @@ import {
 import { useClipboard } from '@/composables/useClipboard'
 import Icon from '@/components/icons/Icon.vue'
 
-const GITHUB_REPO = 'Wei-Shaw/sub2api'
-// Docker Hub image published by CI (tags carry no "v" prefix, e.g. weishaw/sub2api:0.1.146)
-const DOCKER_IMAGE = 'weishaw/sub2api'
+const DEFAULT_GITHUB_REPO = 'nidetuzi/sub2api'
+// GHCR image published by CI (tags carry no "v" prefix, e.g. ghcr.io/nidetuzi/sub2api:0.2.32)
+const DEFAULT_DOCKER_IMAGE = 'ghcr.io/nidetuzi/sub2api'
 
 const { t } = useI18n()
 
@@ -677,6 +747,9 @@ const latestVersion = computed(() => appStore.latestVersion)
 const hasUpdate = computed(() => appStore.hasUpdate)
 const releaseInfo = computed(() => appStore.releaseInfo)
 const buildType = computed(() => appStore.buildType)
+const isDockerUpdate = computed(() => appStore.updateMethod === 'docker')
+const githubRepo = computed(() => appStore.githubRepo || DEFAULT_GITHUB_REPO)
+const dockerImage = computed(() => appStore.dockerImage || DEFAULT_DOCKER_IMAGE)
 
 // Update process states (local to this component)
 const updating = ref(false)
@@ -711,16 +784,30 @@ const manualTabs = computed(() => [
 const scriptRollbackCommand = computed(() => {
   if (!selectedRollbackVersion.value) return ''
   const tag = `v${selectedRollbackVersion.value}`
-  return `curl -sSL https://raw.githubusercontent.com/${GITHUB_REPO}/${tag}/deploy/install.sh | sudo bash -s -- rollback ${tag}`
+  return `curl -sSL https://raw.githubusercontent.com/${githubRepo.value}/${tag}/deploy/install.sh | sudo bash -s -- rollback ${tag}`
 })
 
 const dockerRollbackCommand = computed(() => {
   if (!selectedRollbackVersion.value) return ''
   return [
     `# ${t('version.dockerEditCompose')}`,
-    `image: ${DOCKER_IMAGE}:${selectedRollbackVersion.value}`,
+    `image: ${dockerImage.value}:${selectedRollbackVersion.value}`,
     '',
     `# ${t('version.dockerRecreate')}`,
+    `docker compose pull`,
+    'docker compose up -d'
+  ].join('\n')
+})
+
+const dockerUpdateCommand = computed(() => {
+  if (!latestVersion.value) return ''
+  return [
+    `docker pull ${dockerImage.value}:${latestVersion.value}`,
+    `# ${t('version.dockerEditCompose')}`,
+    `image: ${dockerImage.value}:${latestVersion.value}`,
+    '',
+    `# ${t('version.dockerRecreate')}`,
+    'docker compose pull',
     'docker compose up -d'
   ].join('\n')
 })
@@ -780,12 +867,15 @@ function resetRollbackState() {
   rollbackVersionsError.value = ''
   selectedRollbackVersion.value = ''
   rollbackError.value = ''
-  manualTab.value = 'script'
+  manualTab.value = isDockerUpdate.value ? 'docker' : 'script'
 }
 
 async function toggleRollbackPanel() {
   if (!isAdmin.value) return
   rollbackPanelOpen.value = !rollbackPanelOpen.value
+  if (rollbackPanelOpen.value && isDockerUpdate.value) {
+    manualTab.value = 'docker'
+  }
   // Source builds only show a hint, no version list to fetch
   if (
     rollbackPanelOpen.value &&

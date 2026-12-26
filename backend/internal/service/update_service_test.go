@@ -360,3 +360,63 @@ func TestUpdateServicePerformUpdateAndImmediateRollbackUsesCanonicalExePath(t *t
 	_, err = os.Stat(exePath + ".backup")
 	require.True(t, os.IsNotExist(err))
 }
+
+type updateServiceRegistryStub struct {
+	tags []string
+	err  error
+}
+
+func (s *updateServiceRegistryStub) ListVersionTags(context.Context, string) ([]string, error) {
+	return s.tags, s.err
+}
+
+func TestUpdateServiceContainerModeUsesGHCRTags(t *testing.T) {
+	svc := NewUpdateService(
+		&updateServiceCacheStub{},
+		&updateServiceGitHubClientStub{
+			recentReleases: []*GitHubRelease{
+				{TagName: "v0.2.33", Name: "v0.2.33", Body: "fork release", HTMLURL: "https://github.com/nidetuzi/sub2api/releases/tag/v0.2.33"},
+			},
+		},
+		"0.2.32",
+		"release",
+	)
+	svc.ConfigureRuntime("nidetuzi/sub2api", "ghcr.io/nidetuzi/sub2api", true, &updateServiceRegistryStub{
+		tags: []string{"0.2.31", "0.2.33", "0.2.32"},
+	})
+
+	info, err := svc.CheckUpdate(context.Background(), true)
+	require.NoError(t, err)
+	require.Equal(t, "0.2.33", info.LatestVersion)
+	require.True(t, info.HasUpdate)
+	require.Equal(t, UpdateMethodDocker, info.UpdateMethod)
+	require.Equal(t, "ghcr.io/nidetuzi/sub2api", info.DockerImage)
+	require.Equal(t, "fork release", info.ReleaseInfo.Body)
+
+	err = svc.PerformUpdate(context.Background())
+	require.ErrorIs(t, err, ErrDockerImageUpdateRequired)
+
+	versions, err := svc.ListRollbackVersions(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, []string{"0.2.31"}, []string{versions[0].Version})
+}
+
+func TestUpdateServiceContainerModeFallsBackToGitHub(t *testing.T) {
+	svc := NewUpdateService(
+		&updateServiceCacheStub{},
+		&updateServiceGitHubClientStub{
+			release: &GitHubRelease{TagName: "v0.2.34", Name: "v0.2.34"},
+		},
+		"0.2.32",
+		"release",
+	)
+	svc.ConfigureRuntime("nidetuzi/sub2api", "ghcr.io/nidetuzi/sub2api", true, &updateServiceRegistryStub{
+		err: errors.New("ghcr unavailable"),
+	})
+
+	info, err := svc.CheckUpdate(context.Background(), true)
+	require.NoError(t, err)
+	require.Equal(t, "0.2.34", info.LatestVersion)
+	require.Contains(t, info.Warning, "GHCR tag listing failed")
+	require.Equal(t, UpdateMethodDocker, info.UpdateMethod)
+}

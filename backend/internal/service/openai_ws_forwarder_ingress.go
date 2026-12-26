@@ -1147,7 +1147,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		defer invalidEncryptedTracker.flush()
 		upstreamPayload := payload
-		if account.UsesOpenAICodexProtocol() {
+		if usesChatGPTCodexUpstream(account) {
 			// 与 HTTP 路径 applyCodexOAuthTransform 对齐：codex 后端只收列表形式的 input，
 			// 字符串会被以 "Input must be a list" 拒绝。只改发往原生上游 WS 的副本，
 			// 会话内保存的客户端载荷（跨轮前缀比对、http_bridge 路径）保持原样。
@@ -1158,6 +1158,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if converted {
 				upstreamPayload = listPayload
 			}
+		}
+		if normalized, normErr := normalizeOpenAISIWCWSPayloadBytes(upstreamPayload, account); normErr != nil {
+			return nil, wrapOpenAIWSIngressTurnError("normalize_siwc", normErr, false)
+		} else {
+			upstreamPayload = normalized
 		}
 		if err := lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(upstreamPayload), s.openAIWSWriteTimeout()); err != nil {
 			return nil, wrapOpenAIWSIngressTurnError(
@@ -2214,6 +2219,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 		}
 		setOpenAICodexRoutingHint(baseAcquireReq.Headers, account, nextRoutingFields[0].String(), nextRoutingFields[1].String())
+		if account != nil && account.IsOpenAISIWC() {
+			ApplyOpenAISIWCHeaders(baseAcquireReq.Headers)
+		}
 		if nextPayload.previousResponseID != "" {
 			expectedPrev := strings.TrimSpace(lastTurnResponseID)
 			chainedFromLast := expectedPrev != "" && nextPayload.previousResponseID == expectedPrev

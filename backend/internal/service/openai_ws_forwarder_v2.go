@@ -342,6 +342,11 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		return nil, err
 	}
 
+	if normalized, normErr := normalizeOpenAISIWCWSPayload(payload, account); normErr != nil {
+		return nil, wrapOpenAIWSFallback("normalize_siwc", normErr)
+	} else {
+		payload = normalized
+	}
 	if err := lease.WriteJSONWithContextTimeout(ctx, payload, s.openAIWSWriteTimeout()); err != nil {
 		lease.MarkBroken()
 		logOpenAIWSModeInfo(

@@ -1928,6 +1928,14 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifest(ctx context.Context, acc
 	useAPIKeyUpstream := false
 	appendModelsPath := false
 	switch {
+	case credAccount.IsOpenAISIWC():
+		authToken = strings.TrimSpace(credAccount.GetOpenAIAccessToken())
+		if authToken == "" {
+			return nil, infraerrors.New(http.StatusBadGateway, "OPENAI_CODEX_MODELS_TOKEN_MISSING", "account has no SIWC access token")
+		}
+		requestEndpoint = openai.SIWCResource
+		useAPIKeyUpstream = true
+		appendModelsPath = true
 	case credAccount.IsOpenAIOAuth():
 		authToken = strings.TrimSpace(credAccount.GetOpenAIAccessToken())
 		if authToken == "" && !credAccount.IsOpenAIAgentIdentity() {
@@ -1992,6 +2000,9 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifest(ctx context.Context, acc
 		headerVersion = identity.version
 	}
 	headers.Set("Version", headerVersion)
+	if credAccount.IsOpenAISIWC() {
+		ApplyOpenAISIWCHeaders(headers)
+	}
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {

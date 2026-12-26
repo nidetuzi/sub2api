@@ -1661,6 +1661,14 @@ func (a *Account) IsOpenAIPersonalAccessToken() bool {
 		isOpenAIPersonalAccessTokenAuthMode(a.GetCredential(openAIAuthModeLegacyCredentialKey))
 }
 
+const OpenAIAuthModeSIWC = "siwc"
+
+// IsOpenAISIWC reports a Sign in with ChatGPT direct-access OAuth account.
+// SIWC is only an OAuth credential protocol; API-key accounts are never SIWC.
+func (a *Account) IsOpenAISIWC() bool {
+	return a != nil && a.IsOpenAIOAuth() && strings.EqualFold(strings.TrimSpace(a.GetCredential(openAIAuthModeCredentialKey)), OpenAIAuthModeSIWC)
+}
+
 func (a *Account) IsOpenAIApiKey() bool {
 	return a.IsOpenAI() && a.Type == AccountTypeAPIKey
 }
@@ -2133,7 +2141,8 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 		return a.Platform == PlatformOpenAI &&
 			a.Type == AccountTypeOAuth &&
 			!a.IsOpenAIPersonalAccessToken() &&
-			!a.IsOpenAIAgentIdentity()
+			!a.IsOpenAIAgentIdentity() &&
+			!a.IsOpenAISIWC()
 	case OpenAIEndpointCapabilityCodexVideoRead:
 		if a.Platform != PlatformOpenAI || a.IsShadow() {
 			return false
@@ -2142,6 +2151,7 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 		case AccountTypeOAuth:
 			if a.IsOpenAIPersonalAccessToken() ||
 				a.IsOpenAIAgentIdentity() ||
+				a.IsOpenAISIWC() ||
 				a.IsOpenAIPassthroughEnabled() ||
 				strings.TrimSpace(a.GetChatGPTAccountID()) == "" {
 				return false
@@ -2683,7 +2693,7 @@ func (a *Account) IsCodexCLIOnlyEnabled() bool {
 // Field: accounts.extra.codex_request_compression. Missing or non-boolean
 // values are treated as false.
 func (a *Account) IsCodexRequestCompressionEnabled() bool {
-	if !a.IsOpenAIOAuthLike() || a.Extra == nil {
+	if a.IsOpenAISIWC() || !a.IsOpenAIOAuthLike() || a.Extra == nil {
 		return false
 	}
 	enabled, ok := a.Extra["codex_request_compression"].(bool)

@@ -26,6 +26,10 @@
                 t('admin.accounts.oauth.manualAuth')
               }}</span>
             </label>
+            <label v-if="showSiwcOption && platform === 'openai'" class="flex cursor-pointer items-center gap-2">
+              <input v-model="inputMethod" type="radio" value="siwc" :disabled="loading" class="text-blue-600 focus:ring-blue-500" />
+              <span class="text-sm text-blue-900 dark:text-blue-200">{{ t('admin.accounts.oauth.openai.siwcAuth') }}</span>
+            </label>
             <label v-if="showCookieOption" class="flex cursor-pointer items-center gap-2">
               <input
                 v-model="inputMethod"
@@ -656,7 +660,10 @@
         </div>
 
         <!-- Manual Authorization Flow -->
-        <div v-if="inputMethod === 'manual'" class="space-y-4">
+        <div v-if="inputMethod === 'manual' || inputMethod === 'siwc'" class="space-y-4">
+          <p v-if="inputMethod === 'siwc'" class="text-sm text-blue-800 dark:text-blue-300" data-testid="siwc-description">
+            {{ t('admin.accounts.oauth.openai.siwcDesc') }}
+          </p>
           <p class="mb-4 text-sm text-blue-800 dark:text-blue-300">
             {{ oauthFollowSteps }}
           </p>
@@ -833,26 +840,26 @@
               </div>
               <div class="flex-1">
                 <p class="mb-2 font-medium text-blue-900 dark:text-blue-200">
-                  {{ oauthStep3EnterCode }}
+                  {{ inputMethod === 'siwc' ? t('admin.accounts.oauth.openai.siwcCallbackLabel') : oauthStep3EnterCode }}
                 </p>
                 <p
                   class="mb-3 text-sm text-blue-700 dark:text-blue-300"
-                  v-text="oauthAuthCodeDesc"
+                  v-text="inputMethod === 'siwc' ? t('admin.accounts.oauth.openai.siwcCallbackHint') : oauthAuthCodeDesc"
                 ></p>
                 <div>
                   <label class="input-label">
                     <Icon name="key" size="sm" class="mr-1 inline text-blue-500" />
-                    {{ oauthAuthCode }}
+                    {{ inputMethod === 'siwc' ? t('admin.accounts.oauth.openai.siwcCallbackLabel') : oauthAuthCode }}
                   </label>
                   <textarea
                     v-model="authCodeInput"
                     rows="3"
                     class="input w-full resize-none font-mono text-sm"
-                    :placeholder="oauthAuthCodePlaceholder"
+                    :placeholder="inputMethod === 'siwc' ? t('admin.accounts.oauth.openai.siwcCallbackPlaceholder') : oauthAuthCodePlaceholder"
                   ></textarea>
                   <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
                     <Icon name="infoCircle" size="xs" class="mr-1 inline" />
-                    {{ oauthAuthCodeHint }}
+                    {{ inputMethod === 'siwc' ? t('admin.accounts.oauth.openai.siwcCallbackHint') : oauthAuthCodeHint }}
                   </p>
 
                   <!-- Gemini-specific state parameter warning -->
@@ -924,6 +931,7 @@ interface Props {
   /** Grok email----password login (admin; password never persisted). */
   showEmailPasswordOption?: boolean
   showManualOption?: boolean
+  showSiwcOption?: boolean
   initialInputMethod?: AuthInputMethod
   /**
    * Prefill for Grok email----password reauth. Password is never stored;
@@ -954,6 +962,7 @@ const props = withDefaults(defineProps<Props>(), {
   showSsoOption: false,
   showEmailPasswordOption: false,
   showManualOption: true,
+  showSiwcOption: false,
   initialInputMethod: 'manual',
   initialEmailPassword: '',
   platform: 'anthropic',
@@ -972,6 +981,7 @@ const emit = defineEmits<{
   'import-codex-pat': [accessToken: string]
   'import-sso': [content: string]
   'authorize-password': [emailPasswordInput: string]
+  'reset-authorization': []
   'update:inputMethod': [method: AuthInputMethod]
 }>()
 
@@ -1005,6 +1015,7 @@ const oauthAuthCode = computed(() => t(getOAuthKey('authCode')))
 const oauthAuthCodePlaceholder = computed(() => t(getOAuthKey('authCodePlaceholder')))
 const oauthAuthCodeHint = computed(() => t(getOAuthKey('authCodeHint')))
 const oauthImportantNotice = computed(() => {
+  if (inputMethod.value === 'siwc') return t('admin.accounts.oauth.openai.siwcCallbackHint')
   if (props.platform === 'openai') return t('admin.accounts.oauth.openai.importantNotice')
   if (props.platform === 'antigravity') return t('admin.accounts.oauth.antigravity.importantNotice')
   if (props.platform === 'grok') return t('admin.accounts.oauth.grok.importantNotice')
@@ -1048,6 +1059,7 @@ watch(emailPasswordOptionEnabled, (enabled) => {
 // Computed: show method selection only when there is something to choose.
 const methodOptionCount = computed(() => [
   props.showManualOption,
+  props.showSiwcOption && props.platform === 'openai',
   props.showCookieOption,
   props.showRefreshTokenOption,
   props.showMobileRefreshTokenOption,
@@ -1125,13 +1137,34 @@ watch(
   }
 )
 
-watch(inputMethod, (newVal) => {
+watch(inputMethod, (newVal, oldVal) => {
+  if (newVal === 'siwc' || oldVal === 'siwc') {
+    authCodeInput.value = ''
+    oauthState.value = ''
+    emit('reset-authorization')
+  }
   emit('update:inputMethod', newVal)
 })
 
 // Auto-extract code from callback URL (OpenAI/Gemini/Antigravity/Grok)
 // e.g., http://localhost:8085/callback?code=xxx...&state=...
 watch(authCodeInput, (newVal) => {
+  // SIWC needs the issued client_id and state from the full callback. Keep
+  // the URL intact and only lift state for the exchange request.
+  if (inputMethod.value === 'siwc') {
+    const trimmed = newVal.trim()
+    if (trimmed.includes('state=')) {
+      try {
+        const url = trimmed.includes('://') ? new URL(trimmed) : new URL(`http://127.0.0.1/auth/callback?${trimmed.replace(/^\?/, '')}`)
+        const stateParam = url.searchParams.get('state')
+        if (stateParam) oauthState.value = stateParam
+      } catch {
+        const stateMatch = trimmed.match(/[?&]state=([^&]+)/)
+        if (stateMatch && stateMatch[1]) oauthState.value = stateMatch[1]
+      }
+    }
+    return
+  }
   if (props.platform !== 'openai' && props.platform !== 'gemini' && props.platform !== 'antigravity' && props.platform !== 'grok') return
 
   const trimmed = newVal.trim()

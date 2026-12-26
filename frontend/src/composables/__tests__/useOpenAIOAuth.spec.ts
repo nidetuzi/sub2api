@@ -32,6 +32,43 @@ vi.mock('@/api/admin', () => ({
 import { useOpenAIOAuth } from '@/composables/useOpenAIOAuth'
 import { adminAPI } from '@/api/admin'
 
+describe('SIWC authorization', () => {
+  it('passes the selected protocol and preserves the dynamic credentials', async () => {
+    vi.mocked(adminAPI.accounts.generateAuthUrl).mockResolvedValueOnce({
+      auth_url: 'https://auth.openai.com/api/accounts/authorize?state=siwc-state',
+      session_id: 'siwc-session'
+    })
+    const oauth = useOpenAIOAuth()
+    await expect(oauth.generateAuthUrl(7, undefined, 'siwc')).resolves.toBe(true)
+    expect(adminAPI.accounts.generateAuthUrl).toHaveBeenCalledWith(
+      '/admin/openai/generate-auth-url',
+      { proxy_id: 7, flow: 'siwc' }
+    )
+    const callback = 'http://127.0.0.1:1455/auth/callback?code=code&state=siwc-state&client_id=oaiapp_issued'
+    vi.mocked(adminAPI.accounts.exchangeCode).mockResolvedValueOnce({
+      access_token: 'at',
+      refresh_token: 'rt',
+      auth_mode: 'siwc',
+      client_id: 'oaiapp_issued',
+      scope: 'chatgpt.tokens.use.direct',
+      device_id: 'device'
+    })
+    const token = await oauth.exchangeAuthCode(callback, oauth.sessionId.value, oauth.oauthState.value, 7)
+    expect(adminAPI.accounts.exchangeCode).toHaveBeenLastCalledWith('/admin/openai/exchange-code', {
+      session_id: 'siwc-session',
+      code: callback,
+      state: 'siwc-state',
+      proxy_id: 7
+    })
+    expect(oauth.buildCredentials(token!)).toMatchObject({
+      auth_mode: 'siwc',
+      client_id: 'oaiapp_issued',
+      device_id: 'device',
+      scope: 'chatgpt.tokens.use.direct'
+    })
+  })
+})
+
 describe('useOpenAIOAuth.buildCredentials', () => {
   it('should keep client_id when token response contains it', () => {
     const oauth = useOpenAIOAuth()

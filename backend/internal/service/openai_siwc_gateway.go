@@ -144,7 +144,7 @@ func readOpenAIUpstreamRequestBody(req *http.Request) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		defer reader.Close()
+		defer func() { _ = reader.Close() }()
 		return io.ReadAll(reader)
 	}
 	if req.Body == nil {

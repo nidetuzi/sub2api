@@ -770,6 +770,9 @@ func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, r
 	if isOpenAIContextWindowError("", responseBody) {
 		return false
 	}
+	if isOpenAISIWCSubscriptionSharingUsageLimit(account, responseBody) {
+		return true
+	}
 	if isOpenAIHTTPUpstreamAccessStateError(statusCode, "", responseBody) {
 		return true
 	}
@@ -2098,6 +2101,13 @@ func (s *OpenAIGatewayService) handleOpenAIStreamTerminalAccountSideEffects(
 	if c != nil && c.Request != nil {
 		ctx = c.Request.Context()
 	}
+	if isOpenAISIWCSubscriptionSharingUsageLimit(account, payload) {
+		model := firstNonEmpty(canonicalModel...)
+		if model == "" {
+			model = firstNonEmpty(gjson.GetBytes(payload, "model").String(), gjson.GetBytes(payload, "response.model").String())
+		}
+		return http.StatusBadRequest, s.handleOpenAIAccountUpstreamError(ctx, account, http.StatusBadRequest, headers, payload, model)
+	}
 	model := firstNonEmpty(canonicalModel...)
 	if model == "" {
 		model = firstNonEmpty(gjson.GetBytes(payload, "model").String(), gjson.GetBytes(payload, "response.model").String())
@@ -2349,10 +2359,7 @@ func (s *OpenAIGatewayService) nonStreamingTerminalFailureFailover(
 	if account == nil || IsResponseCommitted(c) {
 		return nil
 	}
-	shouldFailover := openAIStreamFailedEventShouldFailover(payload, message)
-	if terminalType == "error" {
-		shouldFailover = openAIStreamErrorEventShouldFailover(payload, message)
-	}
+	shouldFailover := openAIStreamTerminalShouldFailover(account, terminalType, payload, message)
 	if !shouldFailover {
 		return nil
 	}
@@ -2661,11 +2668,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				if !outputStarted {
 					shouldFailover := false
 					if !cyberHit {
-						if eventType == "error" {
-							shouldFailover = openAIStreamErrorEventShouldFailover(dataBytes, failedMessage)
-						} else {
-							shouldFailover = openAIStreamFailedEventShouldFailover(dataBytes, failedMessage)
-						}
+						shouldFailover = openAIStreamTerminalShouldFailover(account, eventType, dataBytes, failedMessage)
 					}
 					if shouldFailover {
 						return resultWithUsage(),
@@ -2735,7 +2738,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 					}
 				}
 			}
-			lineStartsClientOutput = forceFlushFailedEvent || openAIStreamDataStartsClientOutput(trimmedData, eventType)
+			lineStartsClientOutput = forceFlushFailedEvent || openAIStreamDataStartsClientOutputForAccount(account, trimmedData, eventType)
 			if lineStartsClientOutput && trimmedData != "[DONE]" && !openAIStreamEventTypeIsTerminal(eventType) {
 				semanticOutputSeen = true
 			}

@@ -1328,9 +1328,22 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, payload, "")
 				}
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(payload)
-				isPreOutputRateLimit := eventType == "error" && !wroteDownstream && isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw)
-				if (eventType == "error" || eventType == "response.failed") && !failureAccountSideEffectsApplied && !isPreOutputRateLimit {
+				siwcSharingLimit := isOpenAISIWCSubscriptionSharingUsageLimit(account, payload)
+				isPreOutputRateLimit := eventType == "error" && !wroteDownstream && (isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw) || siwcSharingLimit)
+				isPreOutputSharingLimit := siwcSharingLimit && !wroteDownstream && (eventType == "error" || eventType == "response.failed")
+				if (eventType == "error" || eventType == "response.failed") && !failureAccountSideEffectsApplied && !isPreOutputRateLimit && !isPreOutputSharingLimit {
 					failureAccountSideEffectsApplied = s.handleOpenAIWSFailureAccountSideEffects(ctx, account, capturedSessionModel, handshakeHeaders, payload)
+				}
+				if isPreOutputSharingLimit {
+					s.handleOpenAIWSFailureAccountSideEffects(ctx, account, capturedSessionModel, handshakeHeaders, payload)
+					if completedTurns.Load() > 0 {
+						return NewOpenAIWSClientCloseError(
+							coderws.StatusTryAgainLater,
+							"upstream rate limit exceeded; please reconnect",
+							errors.New("later passthrough turn hit the subscription sharing usage limit before output"),
+						)
+					}
+					return s.newOpenAIAccountFailoverError(account, http.StatusBadRequest, handshakeHeaders, payload, errMsgRaw, false, false)
 				}
 				if eventType != "error" {
 					return nil

@@ -679,7 +679,12 @@ func lockAndMergeAccountProbeExtra(
 			extra -> 'opencode_go_usage_snapshot',
 			extra -> 'grok_observed_models',
 			extra -> 'upstream_model_metadata',
-			extra -> 'upstream_billing_group_sync_enabled'
+			extra -> 'upstream_billing_group_sync_enabled',
+			extra -> 'openai_fingerprint_probe_config',
+			CASE WHEN platform = 'openai' AND platform = $2 AND type = $3
+				AND proxy_id IS NOT DISTINCT FROM $5
+				AND (`+fingerprintProbeCredentialsMatchSQL("$4::jsonb")+`)
+			THEN extra -> 'openai_fingerprint_probe_state' END
 		FROM accounts
 		WHERE id = $1 AND deleted_at IS NULL
 		FOR NO KEY UPDATE
@@ -711,6 +716,8 @@ func lockAndMergeAccountProbeExtra(
 		currentOpenCodeSnapshot        []byte
 		currentGrokObservedModels      []byte
 		currentUpstreamModelMetadata   []byte
+		currentFingerprintProbeConfig  []byte
+		currentFingerprintProbeState   []byte
 	)
 	if err := rows.Scan(
 		&identityUnchanged,
@@ -728,6 +735,8 @@ func lockAndMergeAccountProbeExtra(
 		&currentGrokObservedModels,
 		&currentUpstreamModelMetadata,
 		&currentGroupSyncEnabled,
+		&currentFingerprintProbeConfig,
+		&currentFingerprintProbeState,
 	); err != nil {
 		return nil, err
 	}
@@ -837,8 +846,10 @@ func lockAndMergeAccountProbeExtra(
 	// Grok 目录和能力 metadata 是同步写入的受管状态。普通更新在行锁内采用最新
 	// 数据库值，忽略表单旧值、缺键和注入。来源身份变化不删除已有成功快照。
 	for key, raw := range map[string][]byte{
-		"grok_observed_models":                currentGrokObservedModels,
-		service.UpstreamModelMetadataExtraKey: currentUpstreamModelMetadata,
+		"grok_observed_models":                        currentGrokObservedModels,
+		service.UpstreamModelMetadataExtraKey:         currentUpstreamModelMetadata,
+		service.AccountFingerprintProbeConfigExtraKey: currentFingerprintProbeConfig,
+		service.AccountFingerprintProbeStateExtraKey:  currentFingerprintProbeState,
 	} {
 		delete(extra, key)
 		value, ok, err := decodeAccountExtraJSON(raw)
@@ -848,6 +859,9 @@ func lockAndMergeAccountProbeExtra(
 		if ok {
 			extra[key] = value
 		}
+	}
+	if settings.FingerprintProbeConfig != nil {
+		extra[service.AccountFingerprintProbeConfigExtraKey] = settings.FingerprintProbeConfig.ExtraValue()
 	}
 	return extra, nil
 }
@@ -2925,6 +2939,7 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 		return scoped.UpdateExtra(ctx, id, updates)
 	}
 	updates = stripCodexFingerprintSeedFromExtraUpdate(updates)
+	updates = copyWithoutFingerprintProbeState(updates)
 	if len(updates) == 0 {
 		return nil
 	}
@@ -3219,12 +3234,13 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		return 0, nil
 	}
 	updates.Extra = stripCodexFingerprintSeedFromExtraUpdate(updates.Extra)
+	updates.Extra = copyWithoutFingerprintProbeState(updates.Extra)
 
 	setClauses := make([]string, 0, 8)
 	args := make([]any, 0, 8)
 
 	idx := 1
-	ollamaProxyIdentityChanged := ""
+	proxyIdentityChanged := ""
 	if updates.Name != nil {
 		setClauses = append(setClauses, "name = $"+itoa(idx))
 		args = append(args, *updates.Name)
@@ -3234,11 +3250,11 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		// 0 表示清除代理（前端发送 0 而不是 null 来表达清除意图）
 		if *updates.ProxyID == 0 {
 			setClauses = append(setClauses, "proxy_id = NULL")
-			ollamaProxyIdentityChanged = "proxy_id IS NOT NULL"
+			proxyIdentityChanged = "proxy_id IS NOT NULL"
 		} else {
 			proxyPlaceholder := "$" + itoa(idx)
 			setClauses = append(setClauses, "proxy_id = "+proxyPlaceholder)
-			ollamaProxyIdentityChanged = "proxy_id IS DISTINCT FROM " + proxyPlaceholder
+			proxyIdentityChanged = "proxy_id IS DISTINCT FROM " + proxyPlaceholder
 			args = append(args, *updates.ProxyID)
 			idx++
 		}
@@ -3349,7 +3365,19 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	_, changesBaseURL := updates.Credentials["base_url"]
 	_, explicitTier := updates.Extra[service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
 	resetTier := changesBaseURL && !explicitTier
-	if resetTier || len(updates.Extra) > 0 || len(ollamaGroupIdentityChanges) > 0 || len(opencodeGroupIdentityChanges) > 0 || ollamaProxyIdentityChanged != "" || updates.EnsureCodexFingerprintSeed {
+	fingerprintIdentityChanges := make([]string, 0, 2)
+	if proxyIdentityChanged != "" {
+		fingerprintIdentityChanges = append(fingerprintIdentityChanges, proxyIdentityChanged)
+	}
+	for _, field := range []string{"api_key", "base_url", "chatgpt_account_id", "chatgpt_user_id", "email"} {
+		if _, ok := updates.Credentials[field]; ok {
+			newCredentials := "(COALESCE(credentials, '{}'::jsonb) || " + credentialPlaceholder + "::jsonb)"
+			fingerprintIdentityChanges = append(fingerprintIdentityChanges, "NOT ("+fingerprintProbeCredentialsMatchSQL(newCredentials)+")")
+			break
+		}
+	}
+
+	if resetTier || len(updates.Extra) > 0 || len(ollamaGroupIdentityChanges) > 0 || len(opencodeGroupIdentityChanges) > 0 || proxyIdentityChanged != "" || len(fingerprintIdentityChanges) > 0 || updates.EnsureCodexFingerprintSeed {
 		extraExpression := "COALESCE(extra, '{}'::jsonb)"
 		if resetTier {
 			extraExpression = "(CASE WHEN platform = 'openai' AND (credentials ->> 'base_url') IS DISTINCT FROM (" + credentialPlaceholder + "::jsonb ->> 'base_url') THEN " + extraExpression + " - '" + service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey + "' ELSE " + extraExpression + " END)"
@@ -3382,8 +3410,8 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			groupIdentityChanged = "(" + eligibleAccount + " AND (" + joinClauses(ollamaGroupIdentityChanges, " OR ") + "))"
 		}
 		snapshotIdentityChanged := groupIdentityChanged
-		if ollamaProxyIdentityChanged != "" {
-			proxyChanged := "(" + eligibleAccount + " AND " + ollamaProxyIdentityChanged + ")"
+		if proxyIdentityChanged != "" {
+			proxyChanged := "(" + eligibleAccount + " AND " + proxyIdentityChanged + ")"
 			if snapshotIdentityChanged == "" {
 				snapshotIdentityChanged = proxyChanged
 			} else {
@@ -3411,8 +3439,8 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			opencodeGroupIdentityChanged = "(" + opencodeEligibleAccount + " AND (" + joinClauses(opencodeGroupIdentityChanges, " OR ") + "))"
 		}
 		opencodeSnapshotIdentityChanged := opencodeGroupIdentityChanged
-		if ollamaProxyIdentityChanged != "" {
-			opencodeProxyChanged := "(" + opencodeEligibleAccount + " AND " + ollamaProxyIdentityChanged + ")"
+		if proxyIdentityChanged != "" {
+			opencodeProxyChanged := "(" + opencodeEligibleAccount + " AND " + proxyIdentityChanged + ")"
 			if opencodeSnapshotIdentityChanged == "" {
 				opencodeSnapshotIdentityChanged = opencodeProxyChanged
 			} else {
@@ -3438,6 +3466,11 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		}
 		if len(caseBranches) > 0 {
 			extraExpression = "CASE" + strings.Join(caseBranches, "") + " ELSE " + extraExpression + " END"
+		}
+		if len(fingerprintIdentityChanges) > 0 {
+			extraExpression = "(" + extraExpression + ") - (CASE WHEN platform = 'openai' AND (" +
+				joinClauses(fingerprintIdentityChanges, " OR ") +
+				") THEN ARRAY['openai_fingerprint_probe_state'] ELSE ARRAY[]::text[] END)"
 		}
 		if updates.EnsureCodexFingerprintSeed {
 			extraExpression = ensureCodexFingerprintSeedSQL(extraExpression)
@@ -3513,7 +3546,10 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		}
 	}
 	if rows > 0 && contextTx == nil {
-		shouldSync := false
+		shouldSync := len(fingerprintIdentityChanges) > 0
+		if _, ok := updates.Extra[service.AccountFingerprintProbeConfigExtraKey]; ok {
+			shouldSync = true
+		}
 		if updates.Status != nil && (*updates.Status == service.StatusError || *updates.Status == service.StatusDisabled) {
 			shouldSync = true
 		}

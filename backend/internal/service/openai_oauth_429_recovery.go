@@ -12,9 +12,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 	"github.com/tidwall/gjson"
 )
+
+// OpenAIOAuth429Store shares identity pause and probe state across instances.
+// The service package depends on this interface so it does not import go-redis.
+type OpenAIOAuth429Store interface {
+	Save(ctx context.Context, key string, payload []byte, ttl time.Duration) error
+	Load(ctx context.Context, key string) ([]byte, error)
+	Delete(ctx context.Context, keys ...string) error
+	Claim(ctx context.Context, key, holder string, ttl time.Duration) (bool, error)
+}
 
 func listOpenAIAccountsByPlatform(repo AccountRepository, ctx context.Context) (accounts []Account, err error) {
 	if repo == nil {
@@ -77,11 +85,11 @@ type openAIOAuth429Probe struct {
 	released bool
 }
 
-func (s *OpenAIGatewayService) SetOpenAIOAuth429Redis(client *redis.Client) {
+func (s *OpenAIGatewayService) SetOpenAIOAuth429Store(store OpenAIOAuth429Store) {
 	if s == nil {
 		return
 	}
-	s.openaiOAuth429Redis = client
+	s.openaiOAuth429Store = store
 }
 
 func (s *OpenAIGatewayService) openAIOAuth429RecoveryEnabled() bool {
@@ -271,8 +279,6 @@ func (s *OpenAIGatewayService) storeOpenAIOAuth429Pause(ctx context.Context, ide
 		if probePause > pause {
 			pause = probePause
 		}
-	} else if state.PausedUntil.IsZero() || !state.PausedUntil.After(now) {
-		// Fresh pause keeps the current backoff level so a later probe failure can extend it.
 	}
 	state.PausedUntil = now.Add(pause)
 	state.ProbeHolder = ""
@@ -473,7 +479,7 @@ func (s *OpenAIGatewayService) loadOpenAIOAuth429StateLocked(ctx context.Context
 }
 
 func (s *OpenAIGatewayService) saveOpenAIOAuth429StateRedis(ctx context.Context, key string, state openAIOAuth429RecoveryState) {
-	if s == nil || s.openaiOAuth429Redis == nil {
+	if s == nil || s.openaiOAuth429Store == nil {
 		return
 	}
 	payload, err := json.Marshal(state)
@@ -487,17 +493,17 @@ func (s *OpenAIGatewayService) saveOpenAIOAuth429StateRedis(ctx context.Context,
 	if ttl < time.Minute {
 		ttl = time.Minute
 	}
-	if err := s.openaiOAuth429Redis.Set(ctx, openAIOAuth429RecoveryRedisPrefix+key, payload, ttl).Err(); err != nil {
+	if err := s.openaiOAuth429Store.Save(ctx, openAIOAuth429RecoveryRedisPrefix+key, payload, ttl); err != nil {
 		slog.Warn("openai_oauth_429_recovery_redis_save_failed", "error", err)
 	}
 }
 
 func (s *OpenAIGatewayService) loadOpenAIOAuth429StateRedis(ctx context.Context, key string) (openAIOAuth429RecoveryState, bool) {
-	if s == nil || s.openaiOAuth429Redis == nil {
+	if s == nil || s.openaiOAuth429Store == nil {
 		return openAIOAuth429RecoveryState{}, false
 	}
-	payload, err := s.openaiOAuth429Redis.Get(ctx, openAIOAuth429RecoveryRedisPrefix+key).Bytes()
-	if err != nil {
+	payload, err := s.openaiOAuth429Store.Load(ctx, openAIOAuth429RecoveryRedisPrefix+key)
+	if err != nil || len(payload) == 0 {
 		return openAIOAuth429RecoveryState{}, false
 	}
 	var state openAIOAuth429RecoveryState
@@ -508,19 +514,19 @@ func (s *OpenAIGatewayService) loadOpenAIOAuth429StateRedis(ctx context.Context,
 }
 
 func (s *OpenAIGatewayService) deleteOpenAIOAuth429StateRedis(key string) {
-	if s == nil || s.openaiOAuth429Redis == nil {
+	if s == nil || s.openaiOAuth429Store == nil {
 		return
 	}
-	if err := s.openaiOAuth429Redis.Del(context.Background(), openAIOAuth429RecoveryRedisPrefix+key, openAIOAuth429ProbeRedisPrefix+key).Err(); err != nil {
+	if err := s.openaiOAuth429Store.Delete(context.Background(), openAIOAuth429RecoveryRedisPrefix+key, openAIOAuth429ProbeRedisPrefix+key); err != nil {
 		slog.Warn("openai_oauth_429_recovery_redis_delete_failed", "error", err)
 	}
 }
 
 func (s *OpenAIGatewayService) claimOpenAIOAuth429ProbeRedis(key, holder string) bool {
-	if s == nil || s.openaiOAuth429Redis == nil {
+	if s == nil || s.openaiOAuth429Store == nil {
 		return true
 	}
-	ok, err := s.openaiOAuth429Redis.SetNX(context.Background(), openAIOAuth429ProbeRedisPrefix+key, holder, openAIOAuth429ProbeLease).Result()
+	ok, err := s.openaiOAuth429Store.Claim(context.Background(), openAIOAuth429ProbeRedisPrefix+key, holder, openAIOAuth429ProbeLease)
 	if err != nil {
 		slog.Warn("openai_oauth_429_probe_redis_claim_failed", "error", err)
 		return true
@@ -656,10 +662,6 @@ func (s *OpenAIGatewayService) acquireOpenAIOAuth429IdentitySlot(ctx context.Con
 		release = func() {}
 	}
 	return release, true, nil
-}
-
-func (s *OpenAIGatewayService) wrapAccountSlotWithIdentity(ctx context.Context, accountID int64, result *AcquireResult) (*AcquireResult, error) {
-	return s.wrapAccountSlotWithIdentityAccount(ctx, accountID, nil, result)
 }
 
 func (s *OpenAIGatewayService) wrapAccountSlotWithIdentityAccount(ctx context.Context, accountID int64, account *Account, result *AcquireResult) (*AcquireResult, error) {

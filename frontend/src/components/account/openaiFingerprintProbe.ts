@@ -24,6 +24,7 @@ export interface FingerprintProbeForm {
   model: string
   intervalMinutes: string
   policy: FingerprintProbePolicy
+  penaltyMinutes: string
 }
 
 export function isAccountFingerprintDegraded(account: Account): boolean {
@@ -31,12 +32,35 @@ export function isAccountFingerprintDegraded(account: Account): boolean {
     account.extra?.openai_fingerprint_probe_state?.degraded === true
 }
 
+export function fingerprintProbePenaltyUntil(account: Account): Date | null {
+  const config = account.extra?.openai_fingerprint_probe_config
+  const testedAt = account.extra?.openai_fingerprint_probe_state?.tested_at
+  const minutes = config?.penalty_minutes ?? 0
+  if (!isAccountFingerprintDegraded(account) || !config?.enabled || minutes <= 0 || !testedAt) return null
+  if (config.policy !== 'disable' && config.policy !== 'lowest_priority') return null
+  const started = Date.parse(testedAt)
+  if (Number.isNaN(started)) return null
+  return new Date(started + minutes * 60_000)
+}
+
+export function isAccountFingerprintPenaltyActive(account: Account, now = Date.now()): boolean {
+  if (!isAccountFingerprintDegraded(account)) return false
+  const until = fingerprintProbePenaltyUntil(account)
+  if (!until) {
+    const config = account.extra?.openai_fingerprint_probe_config
+    const minutes = config?.penalty_minutes ?? 0
+    return Boolean(config?.enabled && minutes <= 0 && (config.policy === 'disable' || config.policy === 'lowest_priority'))
+  }
+  return now < until.getTime()
+}
+
 export function readFingerprintProbeForm(config?: FingerprintProbeConfig): FingerprintProbeForm {
   return {
     enabled: config?.enabled ?? false,
     model: config?.model ?? '',
     intervalMinutes: String(config?.interval_minutes ?? 60),
-    policy: config?.policy ?? 'normal'
+    policy: config?.policy ?? 'normal',
+    penaltyMinutes: String(config?.penalty_minutes ?? 0)
   }
 }
 
@@ -45,7 +69,8 @@ export function buildFingerprintProbeConfig(form: FingerprintProbeForm): Fingerp
     enabled: form.enabled,
     model: form.model.trim(),
     interval_minutes: Number(form.intervalMinutes),
-    policy: form.policy
+    policy: form.policy,
+    penalty_minutes: Number(form.penaltyMinutes)
   }
 }
 
@@ -56,5 +81,9 @@ export function validateFingerprintProbeConfig(config: FingerprintProbeConfig): 
     config.interval_minutes < 1 ||
     config.interval_minutes > FINGERPRINT_PROBE_MAX_INTERVAL_MINUTES
   ) return 'admin.accounts.fingerprintProbe.intervalInvalid'
+  const penalty = config.penalty_minutes ?? 0
+  if (!Number.isInteger(penalty) || penalty < 0 || penalty > FINGERPRINT_PROBE_MAX_INTERVAL_MINUTES) {
+    return 'admin.accounts.fingerprintProbe.penaltyInvalid'
+  }
   return ''
 }

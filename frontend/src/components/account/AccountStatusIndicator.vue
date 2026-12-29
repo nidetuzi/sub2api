@@ -36,6 +36,12 @@
           <div class="break-words">
             {{ degradedFingerprint.requested_model }} =&gt; {{ degradedFingerprint.detected_model }}
           </div>
+          <div v-if="fingerprintPenaltyUntil" class="break-words">
+            {{ t('admin.accounts.fingerprintProbe.penaltyUntil', { time: formatDateTime(fingerprintPenaltyUntil) }) }}
+          </div>
+          <div v-else-if="fingerprintPenaltyEnded" class="break-words">
+            {{ t('admin.accounts.fingerprintProbe.penaltyEnded') }}
+          </div>
         </div>
       </div>
       <span v-else :class="['badge text-xs', statusClass]">{{ statusText }}</span>
@@ -173,7 +179,7 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import type { Account } from '@/types'
 import { formatCountdown, formatDateTime, formatDateTimeToMinute, formatCountdownWithSuffix, formatTime } from '@/utils/format'
-import { isAccountFingerprintDegraded } from './openaiFingerprintProbe'
+import { fingerprintProbePenaltyUntil, isAccountFingerprintDegraded, isAccountFingerprintPenaltyActive } from './openaiFingerprintProbe'
 
 const { t } = useI18n()
 
@@ -312,6 +318,17 @@ const degradedFingerprint = computed(() => {
   const account = props.account
   if (!isAccountFingerprintDegraded(account) || !account.schedulable || isQuotaExceeded.value) return undefined
   return account.extra?.openai_fingerprint_probe_state
+})
+const fingerprintPenaltyUntil = computed(() => {
+  const account = props.account
+  if (!account || !isAccountFingerprintPenaltyActive(account)) return ''
+  return fingerprintProbePenaltyUntil(account)?.toISOString() ?? ''
+})
+const fingerprintPenaltyEnded = computed(() => {
+  const account = props.account
+  if (!account || !degradedFingerprint.value) return false
+  const until = fingerprintProbePenaltyUntil(account)
+  return until !== null && !isAccountFingerprintPenaltyActive(account)
 })
 
 // Computed: countdown text for rate limit (429)

@@ -670,6 +670,8 @@ export default {
         enabled: 'Enable model degradation detection',
         model: 'Model to test',
         intervalMinutes: 'Test interval (minutes)',
+        penaltyMinutes: 'Disable or deprioritize for (minutes)',
+        penaltyMinutesHint: 'After degradation is detected, keep the account disabled or at lowest priority for this many minutes. 0 keeps that action until a later probe passes or the state is recovered.',
         policy: 'When degradation is detected',
         policies: {
           normal: 'Keep normal scheduling',
@@ -679,8 +681,11 @@ export default {
         modelRequired: 'Select a model to test',
         modelCatalogFailed: 'Could not load the models available for fingerprint detection',
         intervalInvalid: 'Enter a whole number of minutes between 1 and 525600',
+        penaltyInvalid: 'Enter a whole number of minutes between 0 and 525600',
         degraded: 'Degraded',
-        lastTestedAt: 'Last tested {time}'
+        lastTestedAt: 'Last tested {time}',
+        penaltyUntil: 'Restricted until {time}',
+        penaltyEnded: 'Restriction ended'
       },
       // OpenAI specific hints
       openai: {

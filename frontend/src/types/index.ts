@@ -1288,6 +1288,7 @@ export interface FingerprintProbeConfig {
   model: string
   interval_minutes: number
   policy: FingerprintProbePolicy
+  penalty_minutes?: number
 }
 
 export interface Account {

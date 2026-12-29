@@ -253,4 +253,61 @@ describe('AccountStatusIndicator', () => {
     // AICredits 积分耗尽状态应显示
     expect(wrapper.text()).toContain('admin.accounts.status.creditsExhausted')
   })
+
+  it('shows when a fingerprint penalty ends and when it has already ended', () => {
+    const testedAt = new Date(Date.now() - 10 * 60_000).toISOString()
+    const active = mount(AccountStatusIndicator, {
+      props: {
+        account: makeAccount({
+          platform: 'openai',
+          type: 'apikey',
+          extra: {
+            openai_fingerprint_probe_config: {
+              enabled: true,
+              model: 'gpt-6.2-sol',
+              interval_minutes: 60,
+              policy: 'disable',
+              penalty_minutes: 30
+            },
+            openai_fingerprint_probe_state: {
+              degraded: true,
+              requested_model: 'gpt-6.2-sol',
+              detected_model: 'gpt-5',
+              tested_at: testedAt
+            }
+          }
+        })
+      },
+      global: { stubs: { Icon: true } }
+    })
+    expect(active.text()).toContain('admin.accounts.fingerprintProbe.penaltyUntil')
+    expect(active.text()).not.toContain('admin.accounts.fingerprintProbe.penaltyEnded')
+
+    const ended = mount(AccountStatusIndicator, {
+      props: {
+        account: makeAccount({
+          platform: 'openai',
+          type: 'apikey',
+          extra: {
+            openai_fingerprint_probe_config: {
+              enabled: true,
+              model: 'gpt-6.2-sol',
+              interval_minutes: 60,
+              policy: 'lowest_priority',
+              penalty_minutes: 5
+            },
+            openai_fingerprint_probe_state: {
+              degraded: true,
+              requested_model: 'gpt-6.2-sol',
+              detected_model: 'gpt-5',
+              tested_at: new Date(Date.now() - 10 * 60_000).toISOString()
+            }
+          }
+        })
+      },
+      global: { stubs: { Icon: true } }
+    })
+    expect(ended.text()).toContain('admin.accounts.fingerprintProbe.penaltyEnded')
+    expect(ended.text()).not.toContain('admin.accounts.fingerprintProbe.penaltyUntil')
+  })
 })

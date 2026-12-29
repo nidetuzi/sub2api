@@ -56,6 +56,21 @@
         @update:model-value="setPolicy"
       />
     </div>
+    <div v-if="form.policy === 'disable' || form.policy === 'lowest_priority'">
+      <label :for="penaltyId" class="input-label">{{ t('admin.accounts.fingerprintProbe.penaltyMinutes') }}</label>
+      <input
+        :id="penaltyId"
+        class="input"
+        type="number"
+        min="0"
+        :max="FINGERPRINT_PROBE_MAX_INTERVAL_MINUTES"
+        step="1"
+        :disabled="disabled"
+        :value="form.penaltyMinutes"
+        @input="form = { ...form, penaltyMinutes: ($event.target as HTMLInputElement).value }"
+      />
+      <p class="input-hint">{{ t('admin.accounts.fingerprintProbe.penaltyMinutesHint') }}</p>
+    </div>
   </div>
 </template>
 
@@ -81,6 +96,7 @@ const enabledId = useId()
 const modelId = useId()
 const intervalId = useId()
 const policyId = useId()
+const penaltyId = useId()
 const modelOptions = ref<ClaudeModel[]>([])
 const catalogMessage = ref('')
 const catalogAccountIds = computed(() => props.show && form.value.enabled ? props.accountIds.join(',') : '')

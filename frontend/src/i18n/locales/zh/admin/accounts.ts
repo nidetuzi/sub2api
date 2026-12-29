@@ -800,6 +800,8 @@ export default {
         enabled: '开启降智探测',
         model: '探测模型',
         intervalMinutes: '探测周期（分钟）',
+        penaltyMinutes: '停用或降权时长（分钟）',
+        penaltyMinutesHint: '检测到降智后，停用或最低优先级保持这么多分钟。填 0 表示一直保持，直到下次探测通过或手动恢复。',
         policy: '降智后策略',
         policies: {
           normal: '正常调度',
@@ -809,8 +811,11 @@ export default {
         modelRequired: '请选择探测模型',
         modelCatalogFailed: '无法加载可用于指纹探测的模型',
         intervalInvalid: '请输入 1 到 525600 之间的整数分钟数',
+        penaltyInvalid: '请输入 0 到 525600 之间的整数分钟数',
         degraded: '已降智',
-        lastTestedAt: '上次探测 {time}'
+        lastTestedAt: '上次探测 {time}',
+        penaltyUntil: '限制至 {time}',
+        penaltyEnded: '限制已结束'
       },
       // OpenAI specific hints
       openai: {

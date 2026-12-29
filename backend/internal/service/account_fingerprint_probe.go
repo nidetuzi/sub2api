@@ -37,6 +37,9 @@ type AccountFingerprintProbeConfig struct {
 	Model           string `json:"model"`
 	IntervalMinutes int    `json:"interval_minutes"`
 	Policy          string `json:"policy"`
+	// PenaltyMinutes is how long a degraded result keeps the disable or
+	// lowest-priority action. 0 keeps that action until recovery or a later pass.
+	PenaltyMinutes int `json:"penalty_minutes"`
 }
 
 func (c AccountFingerprintProbeConfig) ExtraValue() map[string]any {
@@ -45,6 +48,7 @@ func (c AccountFingerprintProbeConfig) ExtraValue() map[string]any {
 		"model":            c.Model,
 		"interval_minutes": c.IntervalMinutes,
 		"policy":           c.Policy,
+		"penalty_minutes":  c.PenaltyMinutes,
 	}
 }
 
@@ -98,6 +102,9 @@ func normalizeAccountFingerprintProbeConfig(extra map[string]any) (*AccountFinge
 	if config.IntervalMinutes < 1 || config.IntervalMinutes > 525600 {
 		return nil, invalid("Fingerprint probe interval must be between 1 and 525600 minutes")
 	}
+	if config.PenaltyMinutes < 0 || config.PenaltyMinutes > 525600 {
+		return nil, invalid("Fingerprint probe penalty must be between 0 and 525600 minutes")
+	}
 	switch config.Policy {
 	case AccountFingerprintProbePolicyNormal, AccountFingerprintProbePolicyDisable, AccountFingerprintProbePolicyLowestPriority:
 		return &config, nil
@@ -108,7 +115,11 @@ func normalizeAccountFingerprintProbeConfig(extra map[string]any) (*AccountFinge
 
 // FingerprintProbePolicy returns the routing action for the latest ranked test.
 func (a *Account) FingerprintProbePolicy() string {
-	if !supportsAccountFingerprintProbe(a) || !a.IsActive() || !a.HasDegradedFingerprintProbe() {
+	return a.fingerprintProbePolicyAt(time.Now())
+}
+
+func (a *Account) fingerprintProbePolicyAt(now time.Time) string {
+	if !supportsAccountFingerprintProbe(a) || !a.IsActive() || !a.fingerprintProbePenaltyActive(now) {
 		return AccountFingerprintProbePolicyNormal
 	}
 	config, _ := a.Extra[AccountFingerprintProbeConfigExtraKey].(map[string]any)
@@ -122,6 +133,50 @@ func (a *Account) FingerprintProbePolicy() string {
 	default:
 		return AccountFingerprintProbePolicyNormal
 	}
+}
+
+// fingerprintProbePenaltyActive reports whether a degraded result still applies
+// its routing action. A missing or zero penalty keeps the action until recovery.
+func (a *Account) fingerprintProbePenaltyActive(now time.Time) bool {
+	if !a.HasDegradedFingerprintProbe() {
+		return false
+	}
+	minutes := fingerprintProbePenaltyMinutes(a.Extra)
+	if minutes <= 0 {
+		return true
+	}
+	testedAt, ok := fingerprintProbeTestedAt(a.Extra)
+	if !ok {
+		return true
+	}
+	return now.Before(testedAt.Add(time.Duration(minutes) * time.Minute))
+}
+
+func fingerprintProbePenaltyMinutes(extra map[string]any) int {
+	config, _ := extra[AccountFingerprintProbeConfigExtraKey].(map[string]any)
+	switch value := config["penalty_minutes"].(type) {
+	case int:
+		return value
+	case int64:
+		return int(value)
+	case float64:
+		return int(value)
+	case json.Number:
+		minutes, _ := value.Int64()
+		return int(minutes)
+	default:
+		return 0
+	}
+}
+
+func fingerprintProbeTestedAt(extra map[string]any) (time.Time, bool) {
+	state, _ := extra[AccountFingerprintProbeStateExtraKey].(map[string]any)
+	raw, _ := state["tested_at"].(string)
+	testedAt, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return testedAt, true
 }
 
 func (a *Account) HasDegradedFingerprintProbe() bool {

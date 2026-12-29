@@ -640,6 +640,24 @@ func (h *AccountHandler) listAccountSchedulerScoreFilterPool(
 	return accounts
 }
 
+// ListOpenAIOAuthDuplicates reports active OpenAI OAuth records that share one ChatGPT login.
+// GET /api/v1/admin/accounts/openai-oauth-duplicates
+func (h *AccountHandler) ListOpenAIOAuthDuplicates(c *gin.Context) {
+	lister, ok := h.adminService.(interface {
+		ListOpenAIOAuthDuplicateIdentities(context.Context) ([]service.OpenAIOAuthDuplicateIdentity, error)
+	})
+	if !ok {
+		response.Success(c, []service.OpenAIOAuthDuplicateIdentity{})
+		return
+	}
+	items, err := lister.ListOpenAIOAuthDuplicateIdentities(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, items)
+}
+
 // List handles listing all accounts with pagination
 // GET /api/v1/admin/accounts
 func (h *AccountHandler) List(c *gin.Context) {

@@ -2,6 +2,8 @@ package service
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +13,25 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 )
+
+type codexCompressionCacheKey struct{}
+
+type codexCompressionCache struct {
+	mu         sync.Mutex
+	rawSum     [32]byte
+	compressed []byte
+	ready      bool
+}
+
+func withCodexCompressionCache(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Value(codexCompressionCacheKey{}).(*codexCompressionCache); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, codexCompressionCacheKey{}, &codexCompressionCache{})
+}
 
 // codexRequestContentEncoding is the encoding the official Codex client uses
 // for Responses request bodies sent to the ChatGPT Codex backend.
@@ -71,11 +92,29 @@ func applyCodexRequestCompression(req *http.Request, account *Account) error {
 		return nil
 	}
 
-	encoder, err := codexRequestZstdEncoder()
-	if err != nil {
-		return fmt.Errorf("create zstd encoder: %w", err)
+	rawSum := sha256.Sum256(body)
+	var compressed []byte
+	if cache, ok := req.Context().Value(codexCompressionCacheKey{}).(*codexCompressionCache); ok && cache != nil {
+		cache.mu.Lock()
+		if cache.ready && cache.rawSum == rawSum {
+			compressed = cache.compressed
+		}
+		cache.mu.Unlock()
 	}
-	compressed := encoder.EncodeAll(body, make([]byte, 0, len(body)/4))
+	if compressed == nil {
+		encoder, encErr := codexRequestZstdEncoder()
+		if encErr != nil {
+			return fmt.Errorf("create zstd encoder: %w", encErr)
+		}
+		compressed = encoder.EncodeAll(body, make([]byte, 0, len(body)/4))
+		if cache, ok := req.Context().Value(codexCompressionCacheKey{}).(*codexCompressionCache); ok && cache != nil {
+			cache.mu.Lock()
+			cache.rawSum = rawSum
+			cache.compressed = compressed
+			cache.ready = true
+			cache.mu.Unlock()
+		}
+	}
 
 	if req.Body != nil {
 		_ = req.Body.Close()

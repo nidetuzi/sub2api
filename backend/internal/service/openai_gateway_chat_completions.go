@@ -109,7 +109,13 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	promptCacheKey string,
 	defaultMappedModel string,
 	compatPromptCacheTenantIsolated bool,
-) (*OpenAIForwardResult, error) {
+) (result *OpenAIForwardResult, err error) {
+	probe, probeErr := s.beginOpenAIOAuth429Probe(account, gjson.GetBytes(body, "model").String())
+	if probeErr != nil {
+		return nil, probeErr
+	}
+	defer probe.finish(err)
+	ctx = withCodexCompressionCache(ctx)
 	rememberOpenCodeInboundBody(c, body)
 	beginUpstreamResponseModelObservation(c)
 	ClearActualOpenAIUpstreamEndpoint(c)
@@ -236,12 +242,12 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	var (
 		responsesReq  *apicompat.ResponsesRequest
 		responsesBody []byte
-		err           error
+		convErr       error
 	)
 	if isResponsesShape {
-		responsesBody, err = sjson.SetBytes(body, "model", upstreamModel)
-		if err != nil {
-			return nil, fmt.Errorf("rewrite model in responses-shape body: %w", err)
+		responsesBody, convErr = sjson.SetBytes(body, "model", upstreamModel)
+		if convErr != nil {
+			return nil, fmt.Errorf("rewrite model in responses-shape body: %w", convErr)
 		}
 		// Strip Responses API parameters that no Codex upstream accepts.
 		// Because this branch forwards the raw body (the normal path rebuilds
@@ -254,9 +260,9 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 			}
 		}
 		var normalizedServiceTier string
-		responsesBody, normalizedServiceTier, err = normalizeResponsesBodyServiceTier(responsesBody)
-		if err != nil {
-			return nil, fmt.Errorf("normalize service_tier in responses-shape body: %w", err)
+		responsesBody, normalizedServiceTier, convErr = normalizeResponsesBodyServiceTier(responsesBody)
+		if convErr != nil {
+			return nil, fmt.Errorf("normalize service_tier in responses-shape body: %w", convErr)
 		}
 		// Minimal stub populated from the raw body so downstream billing
 		// propagation (ServiceTier, ReasoningEffort) keeps working.
@@ -271,16 +277,16 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		// Normal path: convert Chat Completions → Responses.
 		// ChatCompletionsToResponses always sets Stream=true (upstream always streams).
 		chatReq.Model = upstreamModel
-		responsesReq, err = chatCompletionsToResponses(s.cfg, &chatReq)
-		if err != nil {
-			writeChatInputAudioValidationError(c, err)
-			return nil, fmt.Errorf("convert chat completions to responses: %w", err)
+		responsesReq, convErr = chatCompletionsToResponses(s.cfg, &chatReq)
+		if convErr != nil {
+			writeChatInputAudioValidationError(c, convErr)
+			return nil, fmt.Errorf("convert chat completions to responses: %w", convErr)
 		}
 		responsesReq.Model = upstreamModel
 		normalizeResponsesRequestServiceTier(responsesReq)
-		responsesBody, err = json.Marshal(responsesReq)
-		if err != nil {
-			return nil, fmt.Errorf("marshal responses request: %w", err)
+		responsesBody, convErr = json.Marshal(responsesReq)
+		if convErr != nil {
+			return nil, fmt.Errorf("marshal responses request: %w", convErr)
 		}
 		// responsesReq lives until billing after the stream; only its scalar
 		// fields are read from here on, so drop the body-sized input.
@@ -520,7 +526,6 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	}
 
 	// 9. Handle normal response
-	var result *OpenAIForwardResult
 	var handleErr error
 	if clientStream {
 		result, handleErr = s.handleChatStreamingResponse(resp, c, account, originalModel, billingModel, upstreamModel, startTime, len(body))

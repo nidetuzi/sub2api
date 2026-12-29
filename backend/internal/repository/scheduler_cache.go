@@ -1650,6 +1650,9 @@ func filterSchedulerCredentials(credentials map[string]any) map[string]any {
 		// GetChatGPTAccountID() 非空；缺失 chatgpt_account_id 会导致快照态下全部直连
 		// OAuth 账号在选号阶段被判 capability_mismatch，表现为 /v1/files 成功但 /v1/responses 503。
 		"chatgpt_account_id",
+		// Identity pause keys include chatgpt_user_id when present. Dropping it
+		// makes scheduler snapshots disagree with the full-account cooldown key.
+		"chatgpt_user_id",
 		// OpenAI 端点能力集必须进投影：候选过滤按 SupportsOpenAIEndpointCapability 判
 		// capability_mismatch，而 Seedance 分支直接读该键、不走「未配置即放行」。
 		// 裁掉后 Seedance 账号在选号阶段必然被剔除，表现为 /v1/models 能列出模型、

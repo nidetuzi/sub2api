@@ -20,7 +20,13 @@ import (
 )
 
 // Forward forwards request to OpenAI API
-func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (*OpenAIForwardResult, error) {
+func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (result *OpenAIForwardResult, err error) {
+	probe, probeErr := s.beginOpenAIOAuth429Probe(account, gjson.GetBytes(body, "model").String())
+	if probeErr != nil {
+		return nil, probeErr
+	}
+	defer probe.finish(err)
+	ctx = withCodexCompressionCache(ctx)
 	if openaivideo.File(ctx) != nil {
 		return s.forwardOpenAICodexVideoRead(ctx, c, account, body)
 	}
@@ -39,6 +45,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 		}
 		normalized, err := normalizeGPT63ResponsesRequest(body, model)
+		if err == nil && openai.GPT63ModelID(model) != "" {
+			rememberGPT6Sampling(c, normalized, model)
+		}
 		if err != nil {
 			if StopOpenAICompactSSEKeepaliveCommitted(c) || (c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream")) {
 				MarkResponseCommitted(c)
@@ -123,7 +132,18 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		body = sanitizedToolBody
 	}
 	if account.IsOpenAIOAuthLike() {
-		reasoningBody, reasoningChanged, reasoningErr := normalizeOpenAIResponsesReasoningMode(body, account.GetMappedModel(gjson.GetBytes(body, "model").String()))
+		reasoningModel := account.GetMappedModel(gjson.GetBytes(body, "model").String())
+		var reasoningBody []byte
+		var reasoningChanged bool
+		var reasoningErr error
+		if openai.GPT63ModelID(reasoningModel) != "" && gpt6SamplingAlreadyDone(c, body, reasoningModel) {
+			reasoningBody = body
+		} else {
+			reasoningBody, reasoningChanged, reasoningErr = normalizeOpenAIResponsesReasoningMode(body, reasoningModel)
+			if reasoningErr == nil && openai.GPT63ModelID(reasoningModel) != "" {
+				rememberGPT6Sampling(c, reasoningBody, reasoningModel)
+			}
+		}
 		if reasoningErr != nil {
 			return nil, fmt.Errorf("normalize OpenAI Responses reasoning.mode: %w", reasoningErr)
 		}

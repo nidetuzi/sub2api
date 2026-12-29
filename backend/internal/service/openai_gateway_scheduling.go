@@ -1086,7 +1086,7 @@ func (s *OpenAIGatewayService) shouldPreserveStickyOnUnsupportedModel(
 	if !latest.SupportsOpenAIImageCapability(requiredImageCapability) {
 		return false
 	}
-	if shouldClearStickySession(latest, requestedModel) || s.isOpenAIAccountRequestRuntimeBlocked(latest, "") {
+	if shouldClearStickySession(latest, requestedModel) || s.isOpenAIAccountRequestRuntimeBlocked(latest, requestedModel) {
 		return false
 	}
 	if latest.IsGrok() && len(s.filterGrokFreeQuotaAccountsForOpenAI(ctx, []Account{*latest})) == 0 {
@@ -1350,7 +1350,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			}
 			return markPreserveStickyBinding(markStickySessionHit(selection, stickyHit), preserveSticky), err
 		}
-		result, err := s.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
+		result, err := s.tryAcquireAccountSlotForAccount(ctx, account)
 		if err == nil && result != nil && result.Acquired {
 			return finish(s.newAcquiredSelectionResult(ctx, groupID, account, result.ReleaseFunc))
 		}
@@ -1437,7 +1437,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 						} else if skipOpenAIFingerprintLowPriority(ctx, account) {
 							// Keep the sticky binding and fall through to healthier accounts.
 						} else {
-							result, err := s.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)
+							result, err := s.tryAcquireAccountSlotForAccount(ctx, account)
 							if err == nil && result != nil && result.Acquired {
 								selection, selectErr := s.newAcquiredSelectionResult(ctx, groupID, account, result.ReleaseFunc)
 								if selectErr != nil {
@@ -1607,7 +1607,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			if needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, fresh, requestedModel, requireCompact) {
 				continue
 			}
-			result, err := s.tryAcquireAccountSlot(ctx, fresh.ID, fresh.Concurrency)
+			result, err := s.tryAcquireAccountSlotForAccount(ctx, fresh)
 			if err == nil && result != nil && result.Acquired {
 				selection, selectErr := s.newAcquiredSelectionResult(ctx, groupID, fresh, result.ReleaseFunc)
 				if selectErr != nil {
@@ -1646,7 +1646,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			if needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, fresh, requestedModel, requireCompact) {
 				continue
 			}
-			result, err := s.tryAcquireAccountSlot(ctx, fresh.ID, fresh.Concurrency)
+			result, err := s.tryAcquireAccountSlotForAccount(ctx, fresh)
 			if err == nil && result != nil && result.Acquired {
 				selection, selectErr := s.newAcquiredSelectionResult(ctx, groupID, fresh, result.ReleaseFunc)
 				if selectErr != nil {
@@ -1787,7 +1787,25 @@ func (s *OpenAIGatewayService) tryAcquireAccountSlot(ctx context.Context, accoun
 	if s.concurrencyService == nil {
 		return &AcquireResult{Acquired: true, ReleaseFunc: func() {}}, nil
 	}
-	return s.concurrencyService.AcquireAccountSlot(ctx, accountID, maxConcurrency)
+	result, err := s.concurrencyService.AcquireAccountSlot(ctx, accountID, maxConcurrency)
+	if err != nil || result == nil || !result.Acquired {
+		return result, err
+	}
+	return s.wrapAccountSlotWithIdentity(ctx, accountID, result)
+}
+
+func (s *OpenAIGatewayService) tryAcquireAccountSlotForAccount(ctx context.Context, account *Account) (*AcquireResult, error) {
+	if account == nil {
+		return &AcquireResult{Acquired: false}, nil
+	}
+	if s.concurrencyService == nil {
+		return &AcquireResult{Acquired: true, ReleaseFunc: func() {}}, nil
+	}
+	result, err := s.concurrencyService.AcquireAccountSlot(ctx, account.ID, account.Concurrency)
+	if err != nil || result == nil || !result.Acquired {
+		return result, err
+	}
+	return s.wrapAccountSlotWithIdentityAccount(ctx, account.ID, account, result)
 }
 
 func (s *OpenAIGatewayService) resolveFreshSchedulableOpenAIAccount(ctx context.Context, account *Account, platform string, requestedModel string, requireCompact bool, requiredCapability OpenAIEndpointCapability) *Account {

@@ -78,7 +78,7 @@ func TestOpenAIStreamUsageLimitAccountState(t *testing.T) {
 		{name: "oauth", account: &Account{ID: 931, Type: AccountTypeOAuth}, model: "gpt-5.4", wantAccountLimit: 1, wantBlocked: true},
 		{name: "setup token", account: &Account{ID: 932, Type: AccountTypeSetupToken}, model: "gpt-5.4", wantAccountLimit: 1, wantBlocked: true},
 		{name: "api key", account: &Account{ID: 933, Type: AccountTypeAPIKey}, model: "gpt-5.4", wantAccountLimit: 1, wantBlocked: true},
-		{name: "fallback cooldown disabled", account: &Account{ID: 934, Type: AccountTypeOAuth}, model: "gpt-5.4", fallbackDisabled: true},
+		{name: "fallback cooldown disabled", account: &Account{ID: 934, Type: AccountTypeOAuth}, model: "gpt-5.4", fallbackDisabled: true, wantBlocked: true},
 		{name: "spark stays model scoped", account: &Account{ID: 935, Type: AccountTypeOAuth}, model: "gpt-5.3-codex-spark", wantModelLimit: 1},
 		{name: "spark shadow", account: &Account{ID: 936, Type: AccountTypeOAuth, ParentAccountID: &parentID, QuotaDimension: QuotaDimensionSpark}, model: "gpt-5.4"},
 	} {

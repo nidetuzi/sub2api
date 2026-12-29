@@ -63,6 +63,7 @@ func TestSchedulerMetadataAccountKeepsOpenAIVideoReadBridgeProjection(t *testing
 		Type:     service.AccountTypeOAuth,
 		Credentials: map[string]any{
 			"chatgpt_account_id": "acct_video_123",
+			"chatgpt_user_id":    "user_video_123",
 			"access_token":       "secret-access-token",
 			"refresh_token":      "secret-refresh-token",
 		},
@@ -79,6 +80,7 @@ func TestSchedulerMetadataAccountKeepsOpenAIVideoReadBridgeProjection(t *testing
 	require.NoError(t, json.Unmarshal([]byte(payload), &metadata))
 
 	require.Equal(t, "acct_video_123", metadata.GetChatGPTAccountID())
+	require.Equal(t, "user_video_123", metadata.GetCredential("chatgpt_user_id"))
 	require.Empty(t, metadata.GetCredential("access_token"))
 	require.Empty(t, metadata.GetCredential("refresh_token"))
 	require.True(t, metadata.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityCodexVideoRead))

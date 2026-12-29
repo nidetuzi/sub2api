@@ -5,6 +5,7 @@ package handler
 import (
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -17,7 +18,7 @@ func usageLimitOAuthAccounts(count int) []service.Account {
 	for i := range accounts {
 		accounts[i].Name = "openai-oauth"
 		accounts[i].Type = service.AccountTypeOAuth
-		accounts[i].Credentials = map[string]any{"access_token": "test-token", "chatgpt_account_id": "test-account"}
+		accounts[i].Credentials = map[string]any{"access_token": "test-token", "chatgpt_account_id": "test-account-" + strconv.FormatInt(accounts[i].ID, 10)}
 	}
 	return accounts
 }
@@ -57,8 +58,8 @@ func TestOpenAIMessagesUsageLimitFailover(t *testing.T) {
 			failure: httpFailure, wantHits: []int64{9201, 9202},
 		},
 		{
-			name: "ordinary stream rate limit still retries the same account", accounts: 2, failures: 1,
-			failure: streamFailure(preContentRateLimitFailed), wantHits: []int64{9201, 9201},
+			name: "ordinary stream rate limit switches to another account", accounts: 2, failures: 1,
+			failure: streamFailure(preContentRateLimitFailed), wantHits: []int64{9201, 9202},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

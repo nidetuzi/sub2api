@@ -465,7 +465,7 @@ func TestOpenAIStreamPairedFailureAppliesAccountSideEffectsOnce(t *testing.T) {
 	})
 }
 
-func TestOpenAIStreamOAuthLike429GetsDeadlineWithoutImmediateRuntimeBlock(t *testing.T) {
+func TestOpenAIStreamOAuthLike429SwitchesAccountAndPausesRequestedModel(t *testing.T) {
 	for _, accountType := range []string{AccountTypeOAuth, AccountTypeSetupToken} {
 		t.Run(accountType, func(t *testing.T) {
 			svc := &OpenAIGatewayService{}
@@ -476,9 +476,10 @@ func TestOpenAIStreamOAuthLike429GetsDeadlineWithoutImmediateRuntimeBlock(t *tes
 
 			require.Equal(t, http.StatusTooManyRequests, status)
 			require.False(t, disabled)
-			require.True(t, err.RetryableOnSameAccount)
-			require.False(t, err.SameAccountRetryDeadline.IsZero())
+			require.False(t, err.RetryableOnSameAccount)
+			require.True(t, err.SameAccountRetryDeadline.IsZero())
 			require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
+			require.True(t, svc.isOpenAIAccountRequestRuntimeBlocked(account, "gpt-5"))
 		})
 	}
 }

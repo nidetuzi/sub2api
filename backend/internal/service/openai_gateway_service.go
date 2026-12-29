@@ -24,6 +24,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/cespare/xxhash/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 )
 
@@ -521,6 +522,13 @@ type OpenAIGatewayService struct {
 	openaiAccountRuntimeBlockGeneration sync.Map // key: int64(accountID), value: uint64
 	openaiAccountRuntimeBlockSequence   atomic.Uint64
 	openaiOAuth429RetryStartedAt        sync.Map // key: int64(accountID), value: time.Time
+	openaiOAuth429Redis                 *redis.Client
+	openaiOAuth429RecoveryMu            sync.Mutex
+	openaiOAuth429Recovery              map[string]openAIOAuth429RecoveryState
+	openaiOAuth429CapacityMu            sync.Mutex
+	openaiOAuth429CapacityHits          map[string][]time.Time
+	openaiOAuth429IdentityMu            sync.Mutex
+	openaiOAuth429IdentityIndex         *openAIOAuth429IdentityIndex
 	grokCredentialMutationLocks         sync.Map // key: int64(accountID), value: *sync.Mutex
 	openaiOAuth429WindowStartUnixNano   atomic.Int64
 	openaiOAuth429WindowCount           atomic.Int64

@@ -34,10 +34,20 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	attempt int,
 	lastFailureReason string,
 	agentTaskRecoveryTried *bool,
-) (*OpenAIForwardResult, error) {
+) (result *OpenAIForwardResult, err error) {
 	if s == nil || account == nil {
 		return nil, wrapOpenAIWSFallback("invalid_state", errors.New("service or account is nil"))
 	}
+	probeModel := mappedModel
+	if strings.TrimSpace(probeModel) == "" {
+		probeModel = originalModel
+	}
+	probe, probeErr := s.beginOpenAIOAuth429Probe(account, probeModel)
+	if probeErr != nil {
+		return nil, probeErr
+	}
+	defer probe.finish(err)
+	ctx = withCodexCompressionCache(ctx)
 	responseModelObserver := &upstreamResponseModelObserver{}
 
 	wsURL, err := s.buildOpenAIResponsesWSURL(account)
@@ -863,7 +873,7 @@ readLoop:
 		clientDisconnected,
 	)
 
-	result := resultWithUsage()
+	result = resultWithUsage()
 	result.ImageCount = imageCounter.Count()
 	result.ImageOutputSizes = imageCounter.Sizes()
 	return result, nil

@@ -1221,7 +1221,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						}
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
-					failedAccountIDs[account.ID] = struct{}{}
+					h.excludeFailedOpenAIAccount(c.Request.Context(), failedAccountIDs, account)
 					if lastFailoverErr == nil ||
 						lastFailoverErr.Stage == service.GatewayFailureStageRequestCompatibility ||
 						failoverErr.Stage != service.GatewayFailureStageRequestCompatibility {
@@ -1629,6 +1629,17 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	poolDenials := newCompositePoolPlatformDenials()
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
 	selectionCtx := c.Request.Context()
+	var (
+		messagesPayloadHashComputed bool
+		messagesPayloadHashValue    string
+	)
+	getMessagesPayloadHash := func() string {
+		if !messagesPayloadHashComputed {
+			messagesPayloadHashValue = service.HashUsageRequestPayload(body)
+			messagesPayloadHashComputed = true
+		}
+		return messagesPayloadHashValue
+	}
 
 	for {
 		if failoverClientGone(c) {
@@ -1776,7 +1787,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		if service.GetOpsCyberPolicy(c) != nil {
 			cyberBlockBodyMsg = body
 		}
-		h.recordCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && result == nil, cyberBlockBodyMsg, clientRequestedUsageFields(c, attemptPolicyMsg.Mapping, reqModel, ""), service.HashUsageRequestPayload(body))
+		h.recordCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && result == nil, cyberBlockBodyMsg, clientRequestedUsageFields(c, attemptPolicyMsg.Mapping, reqModel, ""), getMessagesPayloadHash())
 		if service.GetOpsCyberPolicy(c) == nil && service.GetOpsOpenAISafety(c) != nil {
 			h.recordOpenAISafetyIfMarked(c, apiKey, account, reqModel, body)
 		}
@@ -1800,7 +1811,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			stampOpenAIRequestedReasoningEffort(res, c)
 			userAgent := c.GetHeader("User-Agent")
 			clientIP := ip.GetClientIP(c)
-			requestPayloadHash := service.HashUsageRequestPayload(body)
+			requestPayloadHash := getMessagesPayloadHash()
 			inboundEndpoint := GetInboundEndpoint(c)
 			upstreamEndpoint := resolveOpenAIUpstreamEndpoint(c, account, res)
 			// 池请求按选中平台计量 user×platform 配额（尝试 ctx 携带 resolved 平台）；
@@ -1900,7 +1911,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 						}
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
-					failedAccountIDs[account.ID] = struct{}{}
+					h.excludeFailedOpenAIAccount(c.Request.Context(), failedAccountIDs, account)
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
 						h.handleAnthropicFailoverExhausted(c, failoverErr, streamStarted)
@@ -2972,7 +2983,12 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 				reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		}
-		return wrapReleaseOnDone(ctx, fastReleaseFunc), openAISlotAcquireOK
+		held, ok := h.holdOpenAIOAuthIdentitySlot(ctx, account, fastReleaseFunc)
+		if !ok {
+			writeError(http.StatusTooManyRequests, "rate_limit_error", "", "account is busy, please retry later")
+			return nil, openAISlotAcquireFailed
+		}
+		return wrapReleaseOnDone(ctx, held), openAISlotAcquireOK
 	}
 
 	canWait, waitErr := h.concurrencyHelper.IncrementAccountWaitCount(ctx, account.ID, selection.WaitPlan.MaxWaiting)
@@ -3030,7 +3046,46 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 			reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		}
 	}
-	return wrapReleaseOnDone(ctx, accountReleaseFunc), openAISlotAcquireOK
+	held, ok := h.holdOpenAIOAuthIdentitySlot(ctx, account, accountReleaseFunc)
+	if !ok {
+		writeError(http.StatusTooManyRequests, "rate_limit_error", "", "account is busy, please retry later")
+		return nil, openAISlotAcquireFailed
+	}
+	return wrapReleaseOnDone(ctx, held), openAISlotAcquireOK
+}
+
+func (h *OpenAIGatewayHandler) excludeFailedOpenAIAccount(ctx context.Context, failedAccountIDs map[int64]struct{}, account *service.Account) {
+	if account == nil || failedAccountIDs == nil {
+		return
+	}
+	failedAccountIDs[account.ID] = struct{}{}
+	if h == nil || h.gatewayService == nil {
+		return
+	}
+	for _, siblingID := range h.gatewayService.OpenAIOAuth429SiblingAccountIDs(ctx, account) {
+		failedAccountIDs[siblingID] = struct{}{}
+	}
+}
+
+func (h *OpenAIGatewayHandler) holdOpenAIOAuthIdentitySlot(ctx context.Context, account *service.Account, accountRelease func()) (func(), bool) {
+	if h == nil || h.gatewayService == nil || account == nil {
+		return accountRelease, true
+	}
+	identityRelease, acquired, err := h.gatewayService.AcquireOpenAIOAuthIdentitySlot(ctx, account)
+	if err != nil || !acquired {
+		if accountRelease != nil {
+			accountRelease()
+		}
+		return nil, false
+	}
+	return func() {
+		if identityRelease != nil {
+			identityRelease()
+		}
+		if accountRelease != nil {
+			accountRelease()
+		}
+	}, true
 }
 
 // ResponsesWebSocket handles OpenAI Responses API WebSocket ingress endpoint
@@ -3426,7 +3481,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return false
 		}
 		h.gatewayService.RecordOpenAIAccountSwitch()
-		failedAccountIDs[account.ID] = struct{}{}
+		h.excludeFailedOpenAIAccount(ctx, failedAccountIDs, account)
 		lastFailoverErr = failoverErr
 		if switchCount >= maxAccountSwitches {
 			closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
@@ -3613,7 +3668,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			}
 			account = latest
 			selection.Account = latest
-			accountReleaseFunc = fastReleaseFunc
+			held, ok := h.holdOpenAIOAuthIdentitySlot(ctx, account, fastReleaseFunc)
+			if !ok {
+				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account is busy, please retry later")
+				return
+			}
+			accountReleaseFunc = held
 		}
 		// 准入完成：门并入连接 ctx，turn 级复核与 failover 重选共用。
 		ctx = admissionCtx
@@ -3818,8 +3878,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					}
 					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account is busy, please retry later", nil)
 				}
+				held, ok := h.holdOpenAIOAuthIdentitySlot(ctx, account, accountReleaseFunc)
+				if !ok {
+					if userReleaseFunc != nil {
+						userReleaseFunc()
+					}
+					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account is busy, please retry later", nil)
+				}
 				currentUserRelease = wrapReleaseOnDone(ctx, userReleaseFunc)
-				currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
+				currentAccountRelease = wrapReleaseOnDone(ctx, held)
 				return checkSimpleModeTurnBilling(wsAttemptCtx)
 			},
 			AfterTurn: func(turn int, result *service.OpenAIForwardResult, turnErr error) {
@@ -4014,7 +4081,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 							closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account is busy, please retry later")
 							return
 						}
-						currentAccountRelease = wrapReleaseOnDone(ctx, accountRelease)
+						held, ok := h.holdOpenAIOAuthIdentitySlot(ctx, account, accountRelease)
+						if !ok {
+							closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account is busy, please retry later")
+							return
+						}
+						currentAccountRelease = wrapReleaseOnDone(ctx, held)
 					}
 					if sameAccDecision := checkSelectedAccountModeration(c, account.ID); sameAccDecision != nil && !sameAccDecision.AllowNextStage {
 						writeSecurityAuditWSError(ctx, wsConn, sameAccDecision)

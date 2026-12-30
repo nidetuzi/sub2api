@@ -653,6 +653,16 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := s.ValidateAccountGroupBindings(ctx, groupIDs); err != nil {
 		return nil, err
 	}
+	if existing, reused, reuseErr := s.reuseExistingOpenAIOAuthIdentity(ctx, account); reuseErr != nil {
+		return nil, reuseErr
+	} else if reused {
+		if len(groupIDs) > 0 {
+			if err := s.accountRepo.BindGroups(ctx, existing.ID, groupIDs); err != nil {
+				return nil, err
+			}
+		}
+		return existing, nil
+	}
 	if err := s.accountRepo.Create(ctx, account); err != nil {
 		return nil, err
 	}
@@ -693,6 +703,84 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	})
 
 	return account, nil
+}
+
+// OpenAIOAuthDuplicateIdentity groups active local records that share one ChatGPT login.
+type OpenAIOAuthDuplicateIdentity struct {
+	Identity   string  `json:"identity"`
+	AccountIDs []int64 `json:"account_ids"`
+}
+
+func (s *adminServiceImpl) reuseExistingOpenAIOAuthIdentity(ctx context.Context, incoming *Account) (*Account, bool, error) {
+	if s == nil || s.accountRepo == nil || incoming == nil || incoming.Platform != PlatformOpenAI || !incoming.IsOpenAIOAuthLike() || incoming.IsShadow() {
+		return nil, false, nil
+	}
+	identity := openAIOAuth429IdentityKey(incoming)
+	if identity == "" || strings.HasPrefix(identity, "local:") {
+		return nil, false, nil
+	}
+	accounts, err := listOpenAIAccountsByPlatform(s.accountRepo, ctx)
+	if err != nil {
+		slog.Warn("openai_oauth_identity_reuse_list_failed", "error", err)
+		return nil, false, nil
+	}
+	for i := range accounts {
+		existing := accounts[i]
+		if existing.IsShadow() || !existing.IsOpenAIOAuthLike() {
+			continue
+		}
+		if openAIOAuth429IdentityKey(&existing) != identity {
+			continue
+		}
+		if incoming.Credentials != nil {
+			if existing.Credentials == nil {
+				existing.Credentials = map[string]any{}
+			}
+			for key, value := range incoming.Credentials {
+				existing.Credentials[key] = value
+			}
+		}
+		if err := s.accountRepo.Update(ctx, &existing); err != nil {
+			return nil, false, err
+		}
+		slog.Info("openai_oauth_identity_reused", "account_id", existing.ID, "identity", identity)
+		updated, getErr := s.accountRepo.GetByID(ctx, existing.ID)
+		if getErr != nil {
+			return &existing, true, nil
+		}
+		return updated, true, nil
+	}
+	return nil, false, nil
+}
+
+func (s *adminServiceImpl) ListOpenAIOAuthDuplicateIdentities(ctx context.Context) ([]OpenAIOAuthDuplicateIdentity, error) {
+	if s == nil || s.accountRepo == nil {
+		return nil, nil
+	}
+	accounts, err := s.accountRepo.ListByPlatform(ctx, PlatformOpenAI)
+	if err != nil {
+		return nil, err
+	}
+	grouped := map[string][]int64{}
+	for i := range accounts {
+		account := accounts[i]
+		if account.IsShadow() || !account.IsOpenAIOAuthLike() || !account.IsActive() {
+			continue
+		}
+		identity := openAIOAuth429IdentityKey(&account)
+		if identity == "" || strings.HasPrefix(identity, "local:") {
+			continue
+		}
+		grouped[identity] = append(grouped[identity], account.ID)
+	}
+	out := make([]OpenAIOAuthDuplicateIdentity, 0)
+	for identity, ids := range grouped {
+		if len(ids) < 2 {
+			continue
+		}
+		out = append(out, OpenAIOAuthDuplicateIdentity{Identity: identity, AccountIDs: ids})
+	}
+	return out, nil
 }
 
 func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *UpdateAccountInput) (*Account, error) {

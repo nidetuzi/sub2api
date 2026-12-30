@@ -128,7 +128,8 @@ func TestOpenAIGatewayService_HandleFailoverSideEffects_DoesNotRereadResponseBod
 	})
 
 	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
-	require.True(t, svc.shouldRetryOpenAIOAuth429OnSameAccount(account, http.StatusTooManyRequests, false))
+	require.True(t, svc.isOpenAIAccountRequestRuntimeBlocked(account, ""))
+	require.False(t, svc.shouldRetryOpenAIOAuth429OnSameAccount(account, http.StatusTooManyRequests, false))
 }
 
 func TestGetOpenAIRequestBodyMap_IgnoresLegacyContextCache(t *testing.T) {
@@ -145,7 +146,7 @@ func TestGetOpenAIRequestBodyMap_IgnoresLegacyContextCache(t *testing.T) {
 }
 
 func openAIFailoverCachedBodyTestAccount(id int64, name string, mapping map[string]any) *Account {
-	credentials := map[string]any{"access_token": "oauth-token", "chatgpt_account_id": "chatgpt-account"}
+	credentials := map[string]any{"access_token": "oauth-token", "chatgpt_account_id": "chatgpt-account-" + name}
 	if mapping != nil {
 		credentials["model_mapping"] = mapping
 	}

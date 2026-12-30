@@ -124,6 +124,9 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 		// An explicit model-scoped rule overrides the default retry policy without
 		// turning a request-level overload into an account-wide health failure.
 		model := firstRequestedModel(canonicalModel)
+		if s != nil {
+			s.noteOpenAIOAuth429Capacity(ctx, account, headers, responseBody, model)
+		}
 		if s != nil && s.rateLimitService != nil && model != "" && account.IsTempUnschedulableEnabled() {
 			ruleBody := openAICapacityShedRuleBody(responseBody)
 			matches := matchTempUnschedulableRules(account, statusCode, ruleBody)
@@ -197,7 +200,7 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 		return false
 	}
 	if statusCode == http.StatusTooManyRequests {
-		s.markOpenAIOAuth429RateLimited(stateCtx, account, headers, responseBody)
+		s.markOpenAIOAuth429RateLimited(stateCtx, account, headers, responseBody, canonicalModel...)
 	}
 	if s.rateLimitService == nil {
 		return false
@@ -244,7 +247,7 @@ func shouldCooldownOpenAITransientUpstreamError(statusCode int, responseBody []b
 	}
 }
 
-func (s *OpenAIGatewayService) markOpenAIOAuth429RateLimited(ctx context.Context, account *Account, headers http.Header, responseBody []byte) {
+func (s *OpenAIGatewayService) markOpenAIOAuth429RateLimited(ctx context.Context, account *Account, headers http.Header, responseBody []byte, canonicalModel ...string) {
 	if s == nil || !isOpenAIOAuthAccount(account) {
 		return
 	}
@@ -255,6 +258,18 @@ func (s *OpenAIGatewayService) markOpenAIOAuth429RateLimited(ctx context.Context
 	}
 	s.recordOpenAIOAuth429()
 	disposition, resetAt := classifyOpenAIOAuth429(headers, responseBody)
+	if s.openAIOAuth429RecoveryApplies(account) {
+		model := ""
+		if len(canonicalModel) > 0 {
+			model = canonicalModel[0]
+		}
+		if isOpenAICapacity429Body(responseBody) && disposition == openAIOAuth429Transient {
+			s.noteOpenAIOAuth429Capacity(ctx, account, headers, responseBody, model)
+			return
+		}
+		s.recordOpenAIOAuth429Recovery(ctx, account, headers, responseBody, model, disposition, resetAt)
+		return
+	}
 	if disposition == openAIOAuth429Transient && s.openAIOAuth429RetryWindowActive(account) {
 		return
 	}
@@ -287,6 +302,9 @@ func (s *OpenAIGatewayService) shouldRetryOpenAIOAuth429OnSameAccountWithRespons
 	if disposition != openAIOAuth429Transient {
 		return false
 	}
+	if s.openAIOAuth429RecoveryApplies(account) {
+		return false
+	}
 	// markOpenAIOAuth429RateLimited parks the account once the window expires.
 	// Do not accidentally create a fresh window after that transition.
 	if s.isOpenAIAccountRuntimeBlocked(account) {
@@ -304,6 +322,11 @@ func (s *OpenAIGatewayService) ShouldRetryOpenAIOAuth429(account *Account, heade
 	disposition, _ := classifyOpenAIOAuth429(headers, responseBody)
 	if disposition != openAIOAuth429Transient {
 		return false
+	}
+	if s.openAIOAuth429RecoveryApplies(account) {
+		// Model-scoped ordinary 429 pauses the identity in memory. Defer the
+		// account-wide persisted cooldown so other models stay schedulable.
+		return s.deferOpenAIOAuth429AccountCooldown(account, headers, responseBody)
 	}
 	return s.openAIOAuth429RetryWindowActive(account)
 }
@@ -594,6 +617,9 @@ func (s *OpenAIGatewayService) isOpenAIAccountRequestRuntimeBlocked(account *Acc
 			return true
 		}
 		s.clearOpenAIAccountRuntimeBlockIfUnchanged(account.ID, snapshot)
+	}
+	if s.openAIOAuth429RecoveryBlocks(account, requestedModel) {
+		return true
 	}
 	return s.isOpenAIAccountModelRuntimeBlocked(account, requestedModel)
 }

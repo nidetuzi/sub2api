@@ -796,8 +796,8 @@ export default {
         official: '{platform} 官方 API'
       },
       fingerprintProbe: {
-        title: '降智探测',
-        enabled: '开启降智探测',
+        title: '模型指纹检测',
+        enabled: '开启模型指纹检测',
         model: '探测模型',
         intervalMinutes: '探测周期（分钟）',
         penaltyMinutes: '停用或降权时长（分钟）',

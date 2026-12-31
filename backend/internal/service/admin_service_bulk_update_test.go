@@ -595,3 +595,63 @@ func TestAdminServiceBulkUpdateAccounts_ValidatesFilterResolvedOpenAITargets(t *
 	require.Equal(t, []int64{7}, repo.getByIDsIDs)
 	require.Zero(t, repo.bulkUpdateCalls)
 }
+
+func TestAdminServiceBulkUpdateAccounts_AppliesFingerprintProbeConfig(t *testing.T) {
+	repo := &accountRepoStubForBulkUpdate{getByIDsAccounts: []*Account{
+		{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth},
+		{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+		{ID: 3, Platform: PlatformOpenAI, Type: AccountTypeSetupToken},
+	}}
+	svc := &adminServiceImpl{accountRepo: repo}
+
+	result, err := svc.BulkUpdateAccounts(context.Background(), &BulkUpdateAccountsInput{
+		AccountIDs: []int64{1, 2, 3},
+		Extra: map[string]any{
+			AccountFingerprintProbeConfigExtraKey: map[string]any{
+				"enabled":          true,
+				"model":            " gpt-6.2-sol ",
+				"interval_minutes": 30,
+				"policy":           AccountFingerprintProbePolicyDisable,
+				"penalty_minutes":  15,
+			},
+			AccountFingerprintProbeStateExtraKey: map[string]any{"degraded": true},
+		},
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, 3, result.Success)
+	require.Equal(t, 1, repo.bulkUpdateCalls)
+	require.Equal(t, map[string]any{
+		"enabled":          true,
+		"model":            "gpt-6.2-sol",
+		"interval_minutes": 30,
+		"policy":           AccountFingerprintProbePolicyDisable,
+		"penalty_minutes":  15,
+	}, repo.lastBulkUpdate.Extra[AccountFingerprintProbeConfigExtraKey])
+	require.NotContains(t, repo.lastBulkUpdate.Extra, AccountFingerprintProbeStateExtraKey)
+}
+
+func TestAdminServiceBulkUpdateAccounts_RejectsFingerprintProbeOnUnsupportedAccounts(t *testing.T) {
+	repo := &accountRepoStubForBulkUpdate{getByIDsAccounts: []*Account{
+		{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth},
+		{ID: 2, Platform: PlatformAnthropic, Type: AccountTypeOAuth},
+	}}
+	svc := &adminServiceImpl{accountRepo: repo}
+
+	result, err := svc.BulkUpdateAccounts(context.Background(), &BulkUpdateAccountsInput{
+		AccountIDs: []int64{1, 2},
+		Extra: map[string]any{
+			AccountFingerprintProbeConfigExtraKey: map[string]any{
+				"enabled":          true,
+				"model":            "gpt-6.2-sol",
+				"interval_minutes": 60,
+				"policy":           AccountFingerprintProbePolicyNormal,
+				"penalty_minutes":  0,
+			},
+		},
+	})
+
+	require.Nil(t, result)
+	requireApplicationErrorReason(t, err, "FINGERPRINT_PROBE_ACCOUNT_UNSUPPORTED")
+	require.Zero(t, repo.bulkUpdateCalls)
+}

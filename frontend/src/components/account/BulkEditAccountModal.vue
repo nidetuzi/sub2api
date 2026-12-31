@@ -34,6 +34,7 @@
       <section
         v-if="canBulkEditFingerprintProbe"
         class="space-y-3 border-t border-gray-200 pt-4 dark:border-dark-600"
+        data-testid="bulk-edit-fingerprint-probe"
       >
         <label class="flex items-center justify-between gap-4">
           <span class="input-label mb-0">{{ t('admin.accounts.fingerprintProbe.title') }}</span>
@@ -41,6 +42,7 @@
             v-model="applyFingerprintProbe"
             type="checkbox"
             :disabled="submitting"
+            data-testid="bulk-edit-fingerprint-probe-enabled"
             class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
           />
         </label>
@@ -49,7 +51,7 @@
         >
           <OpenAIFingerprintProbeFields
             v-model="fingerprintProbeForm"
-            :account-ids="accountIds"
+            :account-ids="fingerprintCatalogAccountIds"
             :show="show && applyFingerprintProbe"
             :disabled="submitting || !applyFingerprintProbe"
           />
@@ -1741,6 +1743,7 @@ interface Props {
     previewCount?: number
     selectedPlatforms?: AccountPlatform[]
     selectedTypes?: AccountType[]
+    accountIds?: number[]
   }
   proxies: ProxyConfig[]
   groups: AdminGroup[]
@@ -1778,8 +1781,14 @@ const allOpenAIPassthroughCapable = computed(() => {
     targetSelectedTypes.value.every(t => t === 'oauth' || t === 'setup-token' || t === 'apikey')
   )
 })
+const fingerprintCatalogAccountIds = computed(() => {
+  if (targetMode.value === 'filtered') {
+    return props.target?.accountIds ?? []
+  }
+  return props.accountIds
+})
 const canBulkEditFingerprintProbe = computed(() =>
-  targetMode.value === 'selected' && props.accountIds.length > 0 && allOpenAIPassthroughCapable.value
+  fingerprintCatalogAccountIds.value.length > 0 && allOpenAIPassthroughCapable.value
 )
 const shouldUpdateFingerprintProbe = computed(() => canBulkEditFingerprintProbe.value && applyFingerprintProbe.value)
 

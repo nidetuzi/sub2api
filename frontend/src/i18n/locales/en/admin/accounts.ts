@@ -666,8 +666,8 @@ export default {
         official: '{platform} official API'
       },
       fingerprintProbe: {
-        title: 'Model degradation detection',
-        enabled: 'Enable model degradation detection',
+        title: 'Model fingerprint detection',
+        enabled: 'Enable model fingerprint detection',
         model: 'Model to test',
         intervalMinutes: 'Test interval (minutes)',
         penaltyMinutes: 'Disable or deprioritize for (minutes)',

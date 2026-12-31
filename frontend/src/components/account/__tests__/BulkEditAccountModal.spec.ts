@@ -5,10 +5,12 @@ import BulkEditAccountModal from '../BulkEditAccountModal.vue'
 import ModelWhitelistSelector from '../ModelWhitelistSelector.vue'
 import { adminAPI } from '@/api/admin'
 
-const { showError, showSuccess, translate } = vi.hoisted(() => ({
+const { showError, showSuccess, translate, getFingerprintModels, getAvailableModels } = vi.hoisted(() => ({
   showError: vi.fn(),
   showSuccess: vi.fn(),
-  translate: vi.fn((key: string) => key)
+  translate: vi.fn((key: string) => key),
+  getFingerprintModels: vi.fn(),
+  getAvailableModels: vi.fn()
 }))
 
 vi.mock('@/stores/app', () => ({
@@ -29,7 +31,9 @@ vi.mock('@/api/admin', () => ({
 }))
 
 vi.mock('@/api/admin/accounts', () => ({
-  getAntigravityDefaultModelMapping: vi.fn()
+  getAntigravityDefaultModelMapping: vi.fn(),
+  getFingerprintModels,
+  getAvailableModels
 }))
 
 vi.mock('vue-i18n', async () => {
@@ -58,7 +62,7 @@ function mountModal(extraProps: Record<string, unknown> = {}) {
         BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
         ConfirmDialog: true,
         Select: {
-          props: ['modelValue', 'options'],
+          props: ['modelValue', 'options', 'valueKey', 'labelKey'],
           emits: ['update:modelValue'],
           template: `
             <select
@@ -66,8 +70,12 @@ function mountModal(extraProps: Record<string, unknown> = {}) {
               :value="modelValue"
               @change="$emit('update:modelValue', $event.target.value)"
             >
-              <option v-for="option in options" :key="option.value" :value="option.value">
-                {{ option.label }}
+              <option
+                v-for="option in options"
+                :key="option[valueKey || 'value']"
+                :value="option[valueKey || 'value']"
+              >
+                {{ option[labelKey || 'label'] }}
               </option>
             </select>
           `
@@ -96,6 +104,12 @@ describe('BulkEditAccountModal', () => {
     vi.mocked(adminAPI.accounts.checkMixedChannelRisk).mockResolvedValue({
       has_risk: false
     } as any)
+    getFingerprintModels.mockReset()
+    getAvailableModels.mockReset()
+    getFingerprintModels.mockResolvedValue(['gpt-6.2-sol'])
+    getAvailableModels.mockResolvedValue([
+      { id: 'gpt-6.2-sol', display_name: 'GPT 6.2 Sol' }
+    ])
   })
 
   it('批量修改倍率时提示自动同步账号需要先关闭同步', async () => {
@@ -1389,5 +1403,111 @@ describe('BulkEditAccountModal', () => {
       }
     })
     apiKeyWrapper.unmount()
+  })
+
+  it('OpenAI 账号批量编辑可提交模型指纹检测配置', async () => {
+    const wrapper = mountModal({
+      selectedPlatforms: ['openai'],
+      selectedTypes: ['oauth']
+    })
+
+    expect(wrapper.find('[data-testid="bulk-edit-fingerprint-probe"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="bulk-edit-fingerprint-probe-enabled"]').setValue(true)
+    await wrapper.get('[data-testid="fingerprint-probe-enabled-toggle"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('select[aria-label="admin.accounts.fingerprintProbe.model"]').setValue('gpt-6.2-sol')
+    await wrapper.get('select[aria-label="admin.accounts.fingerprintProbe.policy"]').setValue('disable')
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: {
+        openai_fingerprint_probe_config: {
+          enabled: true,
+          model: 'gpt-6.2-sol',
+          interval_minutes: 60,
+          policy: 'disable',
+          penalty_minutes: 0
+        }
+      }
+    })
+  })
+
+  it('未勾选模型指纹检测时不写入探测配置', async () => {
+    const wrapper = mountModal({
+      selectedPlatforms: ['openai'],
+      selectedTypes: ['apikey']
+    })
+
+    await wrapper.get('#bulk-edit-status-enabled').setValue(true)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      status: 'active'
+    })
+  })
+
+  it('筛选结果模式下也能批量修改模型指纹检测', async () => {
+    const wrapper = mountModal({
+      accountIds: [],
+      selectedPlatforms: ['openai'],
+      selectedTypes: ['oauth'],
+      target: {
+        mode: 'filtered',
+        filters: { platform: 'openai', type: 'oauth' },
+        previewCount: 2,
+        selectedPlatforms: ['openai'],
+        selectedTypes: ['oauth'],
+        accountIds: [11, 12]
+      }
+    })
+
+    expect(wrapper.find('[data-testid="bulk-edit-fingerprint-probe"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="bulk-edit-fingerprint-probe-enabled"]').setValue(true)
+    await wrapper.get('[data-testid="fingerprint-probe-enabled-toggle"]').trigger('click')
+    await flushPromises()
+    expect(getAvailableModels).toHaveBeenCalledWith(11, expect.objectContaining({ upstreamOnly: true }))
+    expect(getAvailableModels).toHaveBeenCalledWith(12, expect.objectContaining({ upstreamOnly: true }))
+    await wrapper.get('select[aria-label="admin.accounts.fingerprintProbe.model"]').setValue('gpt-6.2-sol')
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith({
+      filters: { platform: 'openai', type: 'oauth' },
+      extra: {
+        openai_fingerprint_probe_config: {
+          enabled: true,
+          model: 'gpt-6.2-sol',
+          interval_minutes: 60,
+          policy: 'normal',
+          penalty_minutes: 0
+        }
+      }
+    })
+  })
+
+  it('混合平台时不显示模型指纹检测批量修改', () => {
+    const wrapper = mountModal({
+      selectedPlatforms: ['openai', 'anthropic'],
+      selectedTypes: ['oauth']
+    })
+
+    expect(wrapper.find('[data-testid="bulk-edit-fingerprint-probe"]').exists()).toBe(false)
+  })
+
+  it('开启模型指纹检测但未选模型时阻止提交', async () => {
+    const wrapper = mountModal({
+      selectedPlatforms: ['openai'],
+      selectedTypes: ['oauth']
+    })
+
+    await wrapper.get('[data-testid="bulk-edit-fingerprint-probe-enabled"]').setValue(true)
+    await wrapper.get('[data-testid="fingerprint-probe-enabled-toggle"]').trigger('click')
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(showError).toHaveBeenCalledWith('admin.accounts.fingerprintProbe.modelRequired')
+    expect(adminAPI.accounts.bulkUpdate).not.toHaveBeenCalled()
   })
 })

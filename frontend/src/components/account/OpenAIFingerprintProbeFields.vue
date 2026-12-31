@@ -8,6 +8,7 @@
         :model-value="form.enabled"
         :aria-labelledby="enabledId"
         :disabled="disabled"
+        data-testid="fingerprint-probe-enabled-toggle"
         @update:model-value="form = { ...form, enabled: $event }"
       />
     </div>
